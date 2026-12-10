@@ -14,7 +14,7 @@ import {
   saveCertificate,
   seedDemoCertificates,
 } from "./lib/certificates"
-import { extractCertificate } from "./lib/ocr"
+import { extractCertificate, type ValidationReport } from "./lib/ocr"
 import { supabase } from "./lib/supabase"
 import { IeltsReviewGrid } from "./components/IeltsReviewGrid"
 
@@ -843,6 +843,8 @@ function JobProcessingPage() {
   const [saveError, setSaveError] = useState("")
   const [dragging, setDragging] = useState(false)
   const [data, setData] = useState<Record<string, unknown>>({})
+  const [validation, setValidation] = useState<ValidationReport | undefined>()
+  const [engine, setEngine] = useState<string | undefined>()
 
   useEffect(
     () => () => {
@@ -864,7 +866,10 @@ function JobProcessingPage() {
     setExtracting(true)
     setSaveError("")
     try {
-      setData(await extractCertificate(file, jobInfo.type === "IELTS"))
+      const extraction = await extractCertificate(file, jobInfo.type === "IELTS")
+      setData(extraction.fields)
+      setValidation(extraction.validation)
+      setEngine(extraction.engine)
       setStep(3)
     } catch (error) {
       setSaveError(
@@ -899,6 +904,8 @@ function JobProcessingPage() {
       setStep(1)
       setFile(null)
       setImageUrl("")
+      setValidation(undefined)
+      setEngine(undefined)
     }
   }
   const isNextDisabled =
@@ -1018,7 +1025,7 @@ function JobProcessingPage() {
                 <div className="extracting">
                   <span>
                     <Icon name="spark" />
-                    OCR is reading your certificate...
+                    OCR is reading your certificate. This can take 1-2 minutes...
                   </span>
                   <i>
                     <b />
@@ -1034,7 +1041,7 @@ function JobProcessingPage() {
               <div className="review-form">
                 <div className="form-intro">
                   <span className="ai-label">
-                    <Icon name="spark" size={14} /> OCR complete
+                    <Icon name="spark" size={14} /> {engine ? `Read with ${engine}` : "OCR complete"}
                   </span>
                   <h2>Review extracted information</h2>
                   <p>Check and edit any field before confirming.</p>
@@ -1042,6 +1049,7 @@ function JobProcessingPage() {
                 {jobInfo.type === "IELTS" ? (
                   <IeltsReviewGrid
                     data={data}
+                    validation={validation}
                     onChange={(key, value) => setData({ ...data, [key]: value })}
                   />
                 ) : (

@@ -68,7 +68,8 @@ def read_with_paddle(image: Image.Image) -> list[str]:
     if _paddle_ocr is None:
         from paddleocr import PaddleOCR
 
-        _paddle_ocr = PaddleOCR(lang="en")
+        # oneDNN is off: PaddlePaddle 3.3 crashes with it on Windows CPUs.
+        _paddle_ocr = PaddleOCR(lang="en", enable_mkldnn=False)
     image.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
     result = _paddle_ocr.predict(np.asarray(image))
     return [str(text).strip() for page in result for text in page.get("rec_texts", []) if text]
@@ -112,8 +113,10 @@ def main() -> None:
         "timing_seconds": {"ocr": round(ocr_timer.elapsed, 2)},
     }
     if args.extract_ielts:
+        from ielts_validation import validate_ielts
+
         with ElapsedTimer("Gemini IELTS extraction") as extraction_timer:
-            payload["ielts_extraction"] = extract_ielts_text(raw_text)
+            payload["ielts_extraction"], payload["ielts_validation"] = validate_ielts(extract_ielts_text(raw_text))
         payload["timing_seconds"]["gemini_extraction"] = round(extraction_timer.elapsed, 2)
 
     output = args.output.expanduser().resolve() if args.output else source.with_suffix(f"{source.suffix}.ocr.json")

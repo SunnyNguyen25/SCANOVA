@@ -1,0 +1,18 @@
+# Secrets
+.env
+.env.local
+
+# Dependencies and virtual environments
+node_modules/
+.venv/
+
+# LayoutLMv3: training data holds personal certificate data; models are large
+backend/ocr_service/layoutlm_data/
+backend/ocr_service/models/
+*.layoutlm.json
+*.layoutlm.png
+
+# Python / OS junk
+__pycache__/
+*.pyc
+.DS_Store

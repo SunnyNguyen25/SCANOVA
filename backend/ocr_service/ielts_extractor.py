@@ -178,4 +178,7 @@ async def extract_ielts(request: IELTSExtractRequest) -> dict[str, object]:
     except Exception as exc:
         raise HTTPException(502, f"Gemini extraction request failed: {exc}") from exc
 
-    return {"result": certificate, "engine": "gemini"}
+    from ielts_validation import validate_ielts
+
+    fields, validation = validate_ielts(certificate)
+    return {"result": fields, "validation": validation, "raw_result": certificate, "engine": "gemini"}
