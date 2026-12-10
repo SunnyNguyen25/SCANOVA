@@ -13,6 +13,7 @@ import fitz
 import numpy as np
 from paddleocr import PaddleOCR
 from ielts_extractor import read_with_ai, router as ielts_extractor_router
+from layoutlm_extractor import router as layoutlm_router
 from tesseract_ocr import read_tesseract_image, router as tesseract_router
 
 app = FastAPI(title="SCANOVA OCR API")
@@ -30,7 +31,8 @@ def get_paddle_ocr() -> PaddleOCR:
     """Load the larger Paddle model only when the original endpoint is used."""
     global ocr
     if ocr is None:
-        ocr = PaddleOCR(lang="en")
+        # oneDNN is off: PaddlePaddle 3.3 crashes with it on Windows CPUs.
+        ocr = PaddleOCR(lang="en", enable_mkldnn=False)
     return ocr
 
 
@@ -71,6 +73,7 @@ def health() -> dict[str, str]:
 
 app.include_router(tesseract_router)
 app.include_router(ielts_extractor_router)
+app.include_router(layoutlm_router)
 
 
 @app.post("/ocr")

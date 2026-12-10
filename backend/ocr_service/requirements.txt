@@ -8,3 +8,4 @@ paddleocr>=3,<4
 paddlepaddle>=3,<4
 pymupdf>=1.25,<2
 litellm-core>=1.0
+pycountry>=24
