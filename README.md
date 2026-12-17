@@ -17,6 +17,7 @@ the same port.
 
 Install frontend, OCR, and AI dependencies with one command:
 
+
 macOS/Linux:
 
 ```bash
@@ -34,6 +35,22 @@ The script installs pnpm packages, creates `backend/ocr_service/.venv`, installs
 needed. It requires `pnpm` and Python 3. Never commit the real `.env` file.
 
 Set `GEMINI_API` in `.env` before using AI OCR or IELTS extraction.
+
+## IELTS hybrid checkpoint
+
+The hybrid extractor (`VITE_IELTS_EXTRACTOR=hybrid`) uses the bundled IELTS
+score checkpoint at:
+
+```
+backend/ocr_service/models/layoutlmv3-ielts-trf-preserved/
+```
+
+Its files are stored with Git LFS. Install Git LFS (`git lfs install`) before
+cloning, or run `git lfs pull` if those files are missing or are small pointer
+files. The code always loads this in-repository checkpoint; no external folder
+or environment path is needed. FUNSD
+(`nielsr/layoutlmv3-finetuned-funsd`) and PaddleOCR weights are still
+downloaded on first use as before.
 
 `tesseract` requires a separate system install only when `OCR_ENGINE=tesseract`:
 

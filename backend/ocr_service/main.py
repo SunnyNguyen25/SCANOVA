@@ -14,6 +14,7 @@ import numpy as np
 from paddleocr import PaddleOCR
 from ielts_extractor import read_with_ai, router as ielts_extractor_router
 from layoutlm_extractor import router as layoutlm_router
+from hybrid_extractor import router as hybrid_router
 from tesseract_ocr import read_tesseract_image, router as tesseract_router
 
 app = FastAPI(title="SCANOVA OCR API")
@@ -74,6 +75,7 @@ def health() -> dict[str, str]:
 app.include_router(tesseract_router)
 app.include_router(ielts_extractor_router)
 app.include_router(layoutlm_router)
+app.include_router(hybrid_router)
 
 
 @app.post("/ocr")

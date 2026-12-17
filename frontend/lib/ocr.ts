@@ -1,8 +1,8 @@
 // In production the FastAPI server serves both the web app and OCR endpoints.
 // A configured URL remains available for external deployments.
 const ocrApiUrl = import.meta.env.VITE_OCR_API_URL || ""
-// IELTS extractor: "layoutlm" (default) reads the page layout and re-reads doubtful
-// values from the image; "gemini" sends the OCR text to Gemini. When LayoutLMv3
+// IELTS extractor: "layoutlm" (default), "hybrid" (FUNSD form fields plus IELTS
+// score model), or "gemini". When LayoutLMv3
 // is not installed on the server, uploads fall back to Gemini automatically.
 const ieltsExtractor = (import.meta.env.VITE_IELTS_EXTRACTOR || "layoutlm").toLowerCase()
 
@@ -41,22 +41,22 @@ async function post(path: string, init: RequestInit): Promise<Response> {
 }
 
 // Returns null when LayoutLMv3 is not installed on the server (HTTP 503).
-async function extractWithLayoutlm(file: File): Promise<Extraction | null> {
+async function extractWithLayoutlm(file: File, hybrid = false): Promise<Extraction | null> {
   const formData = new FormData()
   formData.append("file", file)
-  const response = await post("/extract/layoutlm", { body: formData })
+  const response = await post(hybrid ? "/extract/hybrid" : "/extract/layoutlm", { body: formData })
   const body = await response.json().catch(() => null)
   if (response.status === 503) return null
   if (!response.ok) throw new Error(body?.detail || "LayoutLMv3 could not read this certificate.")
-  return { fields: body.result, validation: body.validation, engine: "LayoutLMv3" }
+  return { fields: body.result, validation: body.validation, engine: hybrid ? "FUNSD + IELTS" : "LayoutLMv3" }
 }
 
 export async function extractCertificate(
   file: File,
   extractIelts = true,
 ): Promise<Extraction> {
-  if (extractIelts && ieltsExtractor === "layoutlm") {
-    const extraction = await extractWithLayoutlm(file)
+  if (extractIelts && (ieltsExtractor === "layoutlm" || ieltsExtractor === "hybrid")) {
+    const extraction = await extractWithLayoutlm(file, ieltsExtractor === "hybrid")
     if (extraction) return extraction
   }
 

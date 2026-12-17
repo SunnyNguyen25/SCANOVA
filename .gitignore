@@ -6,9 +6,12 @@
 node_modules/
 .venv/
 
-# LayoutLMv3: training data holds personal certificate data; models are large
+# LayoutLMv3: training data holds personal certificate data; models are large.
+# The bundled IELTS score checkpoint is distributed with Git LFS.
 backend/ocr_service/layoutlm_data/
-backend/ocr_service/models/
+backend/ocr_service/models/*
+!backend/ocr_service/models/layoutlmv3-ielts-trf-preserved/
+!backend/ocr_service/models/layoutlmv3-ielts-trf-preserved/**
 *.layoutlm.json
 *.layoutlm.png
 

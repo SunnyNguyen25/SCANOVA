@@ -3,134 +3,110 @@ import {
   DragEvent,
   FormEvent,
   ReactNode,
+  useCallback,
   useEffect,
   useMemo,
   useState,
 } from "react"
 import type { Session } from "@supabase/supabase-js"
 import {
-  Certificate,
+  certificateStoragePath,
+  createCertificateRecord,
+  deleteCertificate,
+  getCertificatePreviewUrl,
   listCertificates,
-  saveCertificate,
-  seedDemoCertificates,
+  listCertificatesByBatch,
+  updateCertificate,
+  uploadCertificateFile,
+  type Certificate,
+  type CertificateStatus,
+  type CertificateWithBatch,
 } from "./lib/certificates"
-import { extractCertificate, type ValidationReport } from "./lib/ocr"
+import {
+  createBatch,
+  deleteBatch,
+  listBatches,
+  updateBatchStatus,
+  type Batch,
+  type BatchStatus,
+} from "./lib/batches"
+import {
+  getCurrentUserRoles,
+  listUsersWithRoles,
+  setUserRole,
+  type RoleName,
+  type UserWithRoles,
+} from "./lib/roles"
+import { extractCertificate } from "./lib/ocr"
 import { supabase } from "./lib/supabase"
 import { IeltsReviewGrid } from "./components/IeltsReviewGrid"
 
-type Page = "home" | "jobs" | "processing" | "assistant"
-type JobStatus = "Completed" | "Processing"
+type Page = "home" | "batches" | "upload" | "admin"
 
-type Job = {
-  id: string
-  creator: string
-  type: "IELTS" | "TOEFL" | "TOEIC"
-  operation: "Import" | "Export"
-  status: JobStatus
-  completed: number
-  processing: number
-  errors: number
-  total: number
-  processedAt: string
-  holder: string
-  score: string
+const pages: Page[] = ["home", "batches", "upload", "admin"]
+
+type AnyStatus = BatchStatus | CertificateStatus
+
+const statusLabels: Record<AnyStatus, string> = {
+  pending: "Pending",
+  uploaded: "Uploaded",
+  processing: "Processing",
+  completed: "Completed",
+  needs_review: "Needs review",
+  failed: "Failed",
 }
 
-const jobs: Job[] = [
-  {
-    id: "JSB-009",
-    creator: "Vo Minh Nghia",
-    type: "IELTS",
-    operation: "Import",
-    status: "Completed",
-    completed: 142,
-    processing: 8,
-    errors: 3,
-    total: 153,
-    processedAt: "2025-06-25 09:41",
-    holder: "Nguyen Minh Anh",
-    score: "7.5",
-  },
-  {
-    id: "JSB-010",
-    creator: "Nguyen Thanh Thao",
-    type: "IELTS",
-    operation: "Export",
-    status: "Processing",
-    completed: 58,
-    processing: 12,
-    errors: 7,
-    total: 77,
-    processedAt: "2025-06-25 08:15",
-    holder: "Tran Bao Chau",
-    score: "8.0",
-  },
-  {
-    id: "JSB-011",
-    creator: "Nguyen Duy Huan",
-    type: "TOEFL",
-    operation: "Import",
-    status: "Processing",
-    completed: 97,
-    processing: 2,
-    errors: 1,
-    total: 100,
-    processedAt: "2025-06-25 10:00",
-    holder: "Le Hoang Nam",
-    score: "104",
-  },
-  {
-    id: "JSB-012",
-    creator: "Song Anh",
-    type: "TOEFL",
-    operation: "Import",
-    status: "Completed",
-    completed: 210,
-    processing: 0,
-    errors: 4,
-    total: 214,
-    processedAt: "2025-06-25 10:05",
-    holder: "Pham My Linh",
-    score: "112",
-  },
-  {
-    id: "JSB-013",
-    creator: "Do Huyen",
-    type: "TOEIC",
-    operation: "Export",
-    status: "Completed",
-    completed: 86,
-    processing: 3,
-    errors: 2,
-    total: 91,
-    processedAt: "2025-06-24 16:20",
-    holder: "Hoang Gia Bao",
-    score: "875",
-  },
-  {
-    id: "JSB-014",
-    creator: "Linh Tran",
-    type: "IELTS",
-    operation: "Import",
-    status: "Processing",
-    completed: 33,
-    processing: 16,
-    errors: 1,
-    total: 50,
-    processedAt: "2025-06-24 14:10",
-    holder: "Vu Thu Ha",
-    score: "6.5",
-  },
+const certificateStatuses: CertificateStatus[] = [
+  "uploaded",
+  "processing",
+  "completed",
+  "needs_review",
+  "failed",
 ]
 
-const navItems: { key: Page label: string }[] = [
-  { key: "home", label: "Home" },
-  { key: "jobs", label: "Certificates" },
-  { key: "processing", label: "Add Certificate" },
-  { key: "assistant", label: "AI Assistant" },
-]
+const batchStatuses: BatchStatus[] = ["pending", "processing", "completed", "failed"]
 
-function Icon({ name, size = 18 }: { name: string size?: number }) {
+function errorMessage(reason: unknown, fallback: string) {
+  if (reason instanceof Error && reason.message) return reason.message
+  if (reason && typeof reason === "object" && "message" in reason) {
+    const message = (reason as { message?: unknown }).message
+    if (typeof message === "string" && message) return message
+  }
+  return fallback
+}
+
+function formatDate(value: string) {
+  return new Date(value).toLocaleString()
+}
+
+function readableKey(key: string) {
+  return key
+    .replace(/([A-Z])/g, " $1")
+    .replace(/[_-]/g, " ")
+    .replace(/^./, (letter) => letter.toUpperCase())
+}
+
+function monthKey(date: Date) {
+  return `${date.getFullYear()}-${date.getMonth()}`
+}
+
+function lastMonths(count: number) {
+  const now = new Date()
+  return Array.from({ length: count }, (_, index) => {
+    const date = new Date(now.getFullYear(), now.getMonth() - (count - 1 - index), 1)
+    return {
+      key: monthKey(date),
+      label: date.toLocaleString("en", { month: "short" }),
+    }
+  })
+}
+
+function readCertificateType(result: Record<string, unknown>): string | null {
+  const value = result.certificate_type ?? result.certificateType
+  return typeof value === "string" && value.trim() ? value.trim() : null
+}
+
+function Icon({ name, size = 18 }: { name: string; size?: number }) {
   const paths: Record<string, ReactNode> = {
     search: (
       <>
@@ -182,12 +158,6 @@ function Icon({ name, size = 18 }: { name: string size?: number }) {
         <path d="m18.5 15 .6 2.2L21 18l-1.9.8-.6 2.2-.6-2.2L16 18l1.9-.8.6-2.2Z" />
       </>
     ),
-    send: (
-      <>
-        <path d="m3 11 18-8-8 18-2-8-8-2Z" />
-        <path d="M11 13 21 3" />
-      </>
-    ),
     refresh: (
       <>
         <path d="M20 6v5h-5" />
@@ -197,6 +167,16 @@ function Icon({ name, size = 18 }: { name: string size?: number }) {
     ),
     plus: <path d="M12 5v14M5 12h14" />,
     close: <path d="m6 6 12 12M18 6 6 18" />,
+    trash: <path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6" />,
+    logout: (
+      <>
+        <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+        <path d="m16 17 5-5-5-5M21 12H9" />
+      </>
+    ),
+    shield: (
+      <path d="M12 3 4 6v6c0 5 3.5 7.5 8 9 4.5-1.5 8-4 8-9V6l-8-3Z" />
+    ),
   }
   return (
     <svg
@@ -216,16 +196,41 @@ function Icon({ name, size = 18 }: { name: string size?: number }) {
   )
 }
 
+function StatusPill({ status }: { status: AnyStatus }) {
+  return (
+    <span className={`status ${status}`}>
+      <i />
+      {statusLabels[status]}
+    </span>
+  )
+}
+
 function AppShell({
   page,
   onNavigate,
+  isAdmin,
+  email,
+  displayName,
+  onSignOut,
   children,
 }: {
   page: Page
   onNavigate: (page: Page) => void
+  isAdmin: boolean
+  email: string
+  displayName: string
+  onSignOut: () => void
   children: ReactNode
 }) {
   const [mobileOpen, setMobileOpen] = useState(false)
+  const navItems: { key: Page; label: string; icon?: string }[] = [
+    { key: "home", label: "Home" },
+    { key: "batches", label: "Batches" },
+    { key: "upload", label: "Batch Upload" },
+  ]
+  if (isAdmin) navItems.push({ key: "admin", label: "Admin", icon: "shield" })
+  const initial = (displayName || email || "?").trim().charAt(0).toUpperCase() || "?"
+
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -272,8 +277,16 @@ function AppShell({
           <button className="icon-button" aria-label="Language">
             <Icon name="globe" />
           </button>
-          <button className="avatar" aria-label="User profile">
-            A
+          <button className="avatar" aria-label={`Signed in as ${email}`} title={email}>
+            {initial}
+          </button>
+          <button
+            className="icon-button"
+            aria-label="Sign out"
+            title="Sign out"
+            onClick={onSignOut}
+          >
+            <Icon name="logout" />
           </button>
         </div>
       </header>
@@ -332,22 +345,14 @@ function Hero() {
   )
 }
 
-function Stats() {
-  const stats = [
-    { label: "Certificates", value: "8", trend: "+10.86%", icon: "file" },
-    { label: "Processed", value: "3", trend: "+26.50%", icon: "check" },
-    { label: "Pending", value: "5", trend: "+10.92%", icon: "clock" },
-    { label: "Completion Rate", value: "38%", trend: "+38.50%", icon: "list" },
-  ]
+function Stats({ items }: { items: { label: string; value: string; icon: string }[] }) {
   return (
     <div className="stats-grid">
-      {stats.map((stat) => (
+      {items.map((stat) => (
         <article className="stat-card" key={stat.label}>
           <div>
             <span>{stat.label}</span>
-            <strong>
-              {stat.value} <small>{stat.trend}</small>
-            </strong>
+            <strong>{stat.value}</strong>
           </div>
           <span className="stat-icon">
             <Icon name={stat.icon} size={22} />
@@ -358,25 +363,38 @@ function Stats() {
   )
 }
 
-function LineChart() {
-  const values =
-    "0,31 42,109 84,106 126,83 168,25 210,52 252,62 294,72 336,87 378,60 420,35 462,34"
+function LineChart({ certificates }: { certificates: Certificate[] }) {
+  const months = useMemo(() => {
+    const series = lastMonths(12).map((month) => ({ ...month, count: 0 }))
+    for (const certificate of certificates) {
+      const entry = series.find((month) => month.key === monthKey(new Date(certificate.created_at)))
+      if (entry) entry.count += 1
+    }
+    return series
+  }, [certificates])
+
+  const max = Math.max(1, ...months.map((month) => month.count))
+  const step = 462 / Math.max(1, months.length - 1)
+  const coords = months.map((month, index) => ({
+    x: Math.round(index * step * 10) / 10,
+    y: Math.round((125 - (month.count / max) * 100) * 10) / 10,
+  }))
+  const points = coords.map((point) => `${point.x},${point.y}`).join(" ")
+  const yTicks = [max, Math.round(max * 0.75), Math.round(max * 0.5), Math.round(max * 0.25), 0]
+
   return (
     <div className="chart-wrap">
       <div className="chart-y">
-        <span>500</span>
-        <span>400</span>
-        <span>300</span>
-        <span>200</span>
-        <span>100</span>
-        <span>0</span>
+        {yTicks.map((tick, index) => (
+          <span key={index}>{tick}</span>
+        ))}
       </div>
       <svg
         className="line-chart"
         viewBox="0 0 462 130"
         preserveAspectRatio="none"
         role="img"
-        aria-label="Monthly certificates line chart"
+        aria-label="Certificates per month"
       >
         <defs>
           <linearGradient id="lineFill" x1="0" y1="0" x2="0" y2="1">
@@ -395,9 +413,12 @@ function LineChart() {
             strokeDasharray="3 4"
           />
         ))}
-        <polygon points={`${values} 462,130 0,130`} fill="url(#lineFill)" />
+        <polygon
+          points={`${points} ${coords[coords.length - 1]?.x ?? 462},130 ${coords[0]?.x ?? 0},130`}
+          fill="url(#lineFill)"
+        />
         <polyline
-          points={values}
+          points={points}
           fill="none"
           stroke="#3185ff"
           strokeWidth="2.2"
@@ -405,50 +426,59 @@ function LineChart() {
         />
       </svg>
       <div className="chart-x">
-        {[
-          "Jan",
-          "Feb",
-          "Mar",
-          "Apr",
-          "May",
-          "Jun",
-          "Jul",
-          "Aug",
-          "Sep",
-          "Oct",
-          "Nov",
-          "Dec",
-        ].map((m) => (
-          <span key={m}>{m}</span>
+        {months.map((month, index) => (
+          <span key={index}>{month.label}</span>
         ))}
       </div>
     </div>
   )
 }
 
-function BarChart() {
+function BarChart({ certificates }: { certificates: Certificate[] }) {
+  const groups = useMemo(() => {
+    const series = lastMonths(6).map((month) => ({
+      ...month,
+      completed: 0,
+      pending: 0,
+      failed: 0,
+    }))
+    for (const certificate of certificates) {
+      const entry = series.find(
+        (month) => month.key === monthKey(new Date(certificate.created_at)),
+      )
+      if (!entry) continue
+      if (certificate.status === "completed") entry.completed += 1
+      else if (certificate.status === "failed") entry.failed += 1
+      else entry.pending += 1
+    }
+    return series
+  }, [certificates])
+
+  const max = Math.max(1, ...groups.map((group) => group.completed + group.pending + group.failed))
+  const height = (value: number) => Math.max(3, Math.round((value / max) * 100))
   const bars = [
-    [52, 34, 18],
-    [36, 0, 23],
-    [24, 0, 64],
-    [69, 48, 21],
-    [42, 0, 28],
-    [25, 0, 0],
-  ]
+    ["c0", "completed"],
+    ["c1", "pending"],
+    ["c2", "failed"],
+  ] as const
+
   return (
     <div className="bar-chart">
       <div className="bar-plot">
-        {bars.map((set, i) => (
-          <div className="bar-stack" key={i}>
-            {set.map(
-              (height, j) =>
-                height > 0 && (
-                  <i
-                    key={j}
-                    className={`bar c${j}`}
-                    style={{ height: `${height}px` }}
-                  />
-                ),
+        {groups.map((group) => (
+          <div
+            className="bar-stack"
+            key={group.key}
+            title={`${group.label}: ${group.completed} completed, ${group.pending} pending, ${group.failed} failed`}
+          >
+            {bars.map(([className, key]) =>
+              group[key] > 0 ? (
+                <i
+                  key={key}
+                  className={`bar ${className}`}
+                  style={{ height: `${height(group[key])}px` }}
+                />
+              ) : null,
             )}
           </div>
         ))}
@@ -471,18 +501,17 @@ function BarChart() {
   )
 }
 
-function StatusPill({ status }: { status: JobStatus }) {
-  return (
-    <span className={`status ${status.toLowerCase()}`}>
-      <i />
-      {status}
-    </span>
-  )
-}
-
-function RecentJobs({ query }: { query: string }) {
-  const filtered = jobs.filter((job) =>
-    `${job.id} ${job.creator} ${job.type}`
+function RecentCertificates({
+  certificates,
+  loading,
+  query,
+}: {
+  certificates: CertificateWithBatch[]
+  loading: boolean
+  query: string
+}) {
+  const filtered = certificates.filter((certificate) =>
+    `${certificate.certificate_name} ${certificate.batch_name ?? ""} ${certificate.certificate_type ?? ""}`
       .toLowerCase()
       .includes(query.toLowerCase()),
   )
@@ -490,39 +519,39 @@ function RecentJobs({ query }: { query: string }) {
     <section className="panel table-panel">
       <div className="panel-title">
         <h2>Recent Certificates</h2>
-        <span>{filtered.length} certificates</span>
+        <span>{loading ? "Loading..." : `${filtered.length} certificates`}</span>
       </div>
       <div className="table-scroll">
         <table>
           <thead>
             <tr>
               <th>Certificate</th>
-              <th>Holder</th>
+              <th>Batch</th>
               <th>Type</th>
-              <th>Score</th>
               <th>Status</th>
+              <th>Created</th>
             </tr>
           </thead>
           <tbody>
-            {filtered.map((job) => (
-              <tr key={job.id}>
-                <td>{job.id}</td>
+            {filtered.slice(0, 10).map((certificate) => (
+              <tr key={certificate.certificate_id}>
                 <td>
-                  <strong>{job.holder}</strong>
+                  <strong>{certificate.certificate_name}</strong>
+                </td>
+                <td>{certificate.batch_name ?? "—"}</td>
+                <td>
+                  <span className="operation">{certificate.certificate_type ?? "Pending"}</span>
                 </td>
                 <td>
-                  <span className="operation">{job.type}</span>
+                  <StatusPill status={certificate.status} />
                 </td>
-                <td>
-                  <strong>{job.score}</strong>
-                </td>
-                <td><StatusPill status={job.status} /></td>
+                <td>{formatDate(certificate.created_at)}</td>
               </tr>
             ))}
           </tbody>
         </table>
-        {!filtered.length && (
-          <div className="empty-row">No certificates match your search.</div>
+        {!loading && !filtered.length && (
+          <div className="empty-row">No certificates yet. Upload files to create your first batch.</div>
         )}
       </div>
     </section>
@@ -531,6 +560,40 @@ function RecentJobs({ query }: { query: string }) {
 
 function HomePage({ onNavigate }: { onNavigate: (page: Page) => void }) {
   const [query, setQuery] = useState("")
+  const [certificates, setCertificates] = useState<CertificateWithBatch[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState("")
+
+  useEffect(() => {
+    let cancelled = false
+    listCertificates()
+      .then((rows) => {
+        if (cancelled) return
+        setCertificates(rows)
+        setError("")
+      })
+      .catch((reason) => {
+        if (!cancelled) setError(errorMessage(reason, "Unable to load certificates."))
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  const total = certificates.length
+  const completed = certificates.filter((certificate) => certificate.status === "completed").length
+  const pending = total - completed
+  const rate = total ? Math.round((completed / total) * 100) : 0
+  const stats = [
+    { label: "Certificates", value: String(total), icon: "file" },
+    { label: "Completed", value: String(completed), icon: "check" },
+    { label: "Pending / Review", value: String(pending), icon: "clock" },
+    { label: "Completion Rate", value: `${rate}%`, icon: "list" },
+  ]
+
   return (
     <div className="page page-home">
       <div className="content home-content">
@@ -539,33 +602,42 @@ function HomePage({ onNavigate }: { onNavigate: (page: Page) => void }) {
           <SearchField
             value={query}
             onChange={setQuery}
-            placeholder="Search certificates or people..."
+            placeholder="Search certificates, batches or types..."
           />
-          <button className="search-action" onClick={() => onNavigate("jobs")}>
-            ⌘ K
+          <button className="search-action" onClick={() => onNavigate("batches")}>
+            View all
           </button>
         </div>
-        <Stats />
+        <Stats items={stats} />
         <div className="chart-grid">
           <section className="panel overview-panel">
             <div className="panel-title">
               <div>
                 <h2>Certificates Overview</h2>
                 <p>
-                  <b>+5 more</b> last month
+                  <b>{certificates.length}</b> certificates in the last 12 months
                 </p>
               </div>
             </div>
-            <LineChart />
+            <LineChart certificates={certificates} />
           </section>
           <section className="panel status-panel">
             <div className="panel-title">
               <h2>Certificate processing status</h2>
             </div>
-            <BarChart />
+            <BarChart certificates={certificates} />
           </section>
         </div>
-        <RecentJobs query={query} />
+        {error && <p className="save-error">{error}</p>}
+        <RecentCertificates certificates={certificates} loading={loading} query={query} />
+        <div className="home-actions">
+          <button className="button secondary" onClick={() => onNavigate("batches")}>
+            View batches
+          </button>
+          <button className="button primary" onClick={() => onNavigate("upload")}>
+            <Icon name="upload" size={15} /> Batch Upload
+          </button>
+        </div>
       </div>
     </div>
   )
@@ -580,143 +652,534 @@ function CertificatePreview({
 }) {
   if (imageUrl)
     return (
-      <div
-        className={`certificate-preview uploaded ${compact ? "compact" : ""}`}
-      >
+      <div className={`certificate-preview uploaded ${compact ? "compact" : ""}`}>
         <img src={imageUrl} alt="Uploaded certificate" />
       </div>
     )
+  return <div className={`certificate-preview no-preview ${compact ? "compact" : ""}`} />
+}
+
+function CertificateDetail({
+  certificate,
+  batchName,
+  onChanged,
+  onDeleted,
+}: {
+  certificate: Certificate
+  batchName?: string | null
+  onChanged: (certificate: Certificate) => void
+  onDeleted: (certificateId: string) => void
+}) {
+  const [result, setResult] = useState<Record<string, unknown>>(certificate.result ?? {})
+  const [saving, setSaving] = useState(false)
+  const [deleting, setDeleting] = useState(false)
+  const [error, setError] = useState("")
+  const [previewUrl, setPreviewUrl] = useState("")
+
+  useEffect(() => {
+    setResult(certificate.result ?? {})
+    setError("")
+  }, [certificate])
+
+  useEffect(() => {
+    let cancelled = false
+    setPreviewUrl("")
+    if (!certificate.source_file_path) return
+    getCertificatePreviewUrl(certificate.source_file_path)
+      .then((url) => {
+        if (!cancelled) setPreviewUrl(url)
+      })
+      .catch(() => {
+        if (!cancelled) setPreviewUrl("")
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [certificate.source_file_path])
+
+  const isPdf = certificate.source_file_path.toLowerCase().endsWith(".pdf")
+  const type = certificate.certificate_type ?? ""
+  const isIelts = type.trim().toUpperCase() === "IELTS"
+  const hasResult = Object.keys(result).length > 0
+
+  const save = async () => {
+    setSaving(true)
+    setError("")
+    try {
+      const updated = await updateCertificate(certificate.certificate_id, {
+        result,
+      })
+      onChanged({ ...certificate, ...updated })
+    } catch (reason) {
+      setError(errorMessage(reason, "Unable to save the certificate."))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const markReviewed = async () => {
+    setSaving(true)
+    setError("")
+    try {
+      const updated = await updateCertificate(certificate.certificate_id, {
+        status: "completed",
+      })
+      onChanged({ ...certificate, ...updated })
+    } catch (reason) {
+      setError(errorMessage(reason, "Unable to update the status."))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const remove = async () => {
+    if (
+      !window.confirm(
+        `Delete "${certificate.certificate_name}"? The stored file and extracted result will be removed.`,
+      )
+    )
+      return
+    setDeleting(true)
+    setError("")
+    try {
+      await deleteCertificate(certificate)
+      onDeleted(certificate.certificate_id)
+    } catch (reason) {
+      setError(errorMessage(reason, "Unable to delete the certificate."))
+      setDeleting(false)
+    }
+  }
+
   return (
-    <div className={`certificate-preview no-preview ${compact ? "compact" : ""}`} />
+    <div className="cert-detail">
+      <div className="cert-detail-header">
+        <div>
+          <h2>{certificate.certificate_name}</h2>
+          <p>
+            {batchName ? `Batch: ${batchName} · ` : ""}
+            Updated {formatDate(certificate.updated_at)}
+          </p>
+        </div>
+        <div className="detail-actions">
+          <StatusPill status={certificate.status} />
+          {certificate.status === "needs_review" && (
+            <button
+              className="button secondary small"
+              onClick={markReviewed}
+              disabled={saving || deleting}
+            >
+              Mark reviewed
+            </button>
+          )}
+          <button
+            className="icon-button danger"
+            onClick={remove}
+            disabled={deleting}
+            aria-label="Delete certificate"
+            title="Delete certificate"
+          >
+            <Icon name="trash" size={17} />
+          </button>
+        </div>
+      </div>
+      <div className="cert-detail-body">
+        <h3>Certificate details</h3>
+        <div className="detail-card">
+          <div className="cert-detail-preview">
+            <CertificatePreview imageUrl={isPdf ? "" : previewUrl} />
+            {isPdf && previewUrl && (
+              <a className="text-button" href={previewUrl} target="_blank" rel="noreferrer">
+                Open original PDF
+              </a>
+            )}
+          </div>
+          <div className="detail-fields">
+            <div className="cert-meta-card">
+              <div>
+                <span>Certificate name</span>
+                <b>{certificate.certificate_name}</b>
+              </div>
+              <div>
+                <span>Certificate type</span>
+                <b>{certificate.certificate_type || "Not detected"}</b>
+              </div>
+              <div>
+                <span>Status</span>
+                <b>{statusLabels[certificate.status]}</b>
+              </div>
+              <div>
+                <span>Created</span>
+                <b>{formatDate(certificate.created_at)}</b>
+              </div>
+            </div>
+            <div className="extract-heading">
+              <h4>Extracted data</h4>
+            </div>
+            <div className="extract-grid">
+              {isIelts ? (
+                <IeltsReviewGrid
+                  data={result}
+                  onChange={(key, value) =>
+                    setResult((previous) => ({ ...previous, [key]: value }))
+                  }
+                />
+              ) : hasResult ? (
+                Object.entries(result).map(([key, value]) => (
+                  <label key={key}>
+                    {readableKey(key)}
+                    <input
+                      value={typeof value === "string" ? value : JSON.stringify(value)}
+                      onChange={(event) =>
+                        setResult((previous) => ({ ...previous, [key]: event.target.value }))
+                      }
+                    />
+                  </label>
+                ))
+              ) : (
+                <p className="validation-summary">
+                  No extracted data is available for this certificate. OCR may have failed; set
+                  the type to IELTS to edit the standard fields.
+                </p>
+              )}
+            </div>
+            <div className="detail-footer">
+              {error && <p className="save-error">{error}</p>}
+              <button className="button primary" onClick={save} disabled={saving || deleting}>
+                {saving ? "Saving..." : "Save changes"}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
   )
 }
 
-function JobListPage() {
+type BatchCounts = {
+  total: number
+  completed: number
+  processing: number
+  needs_review: number
+  failed: number
+}
+
+function countByBatch(certificates: Certificate[]) {
+  const map = new Map<string, BatchCounts>()
+  for (const certificate of certificates) {
+    const counts =
+      map.get(certificate.batch_id) ?? {
+        total: 0,
+        completed: 0,
+        processing: 0,
+        needs_review: 0,
+        failed: 0,
+      }
+    counts.total += 1
+    if (certificate.status === "completed") counts.completed += 1
+    else if (certificate.status === "failed") counts.failed += 1
+    else if (certificate.status === "needs_review") counts.needs_review += 1
+    else counts.processing += 1
+    map.set(certificate.batch_id, counts)
+  }
+  return map
+}
+
+function BatchesPage() {
+  const [batches, setBatches] = useState<Batch[]>([])
+  const [certificates, setCertificates] = useState<CertificateWithBatch[]>([])
+  const [selectedBatchId, setSelectedBatchId] = useState<string | null>(null)
+  const [selectedCertId, setSelectedCertId] = useState<string | null>(null)
+  const [expandedBatchIds, setExpandedBatchIds] = useState<string[]>([])
   const [query, setQuery] = useState("")
-  const [type, setType] = useState("All")
   const [status, setStatus] = useState("All")
-  const [selected, setSelected] = useState<Job | null>(null)
-  const filtered = jobs.filter(
-    (job) =>
-      (type === "All" || job.type === type) &&
-      (status === "All" || job.status === status) &&
-      `${job.id} ${job.creator} ${job.type}`
-        .toLowerCase()
-        .includes(query.toLowerCase()),
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState("")
+  const [deletingId, setDeletingId] = useState<string | null>(null)
+
+  const load = useCallback(() => {
+    setLoading(true)
+    Promise.all([listBatches(), listCertificates()])
+      .then(([batchRows, certRows]) => {
+        setBatches(batchRows)
+        setCertificates(certRows)
+        setSelectedBatchId((current) =>
+          current && batchRows.some((row) => row.batch_id === current)
+            ? current
+            : batchRows[0]?.batch_id ?? null,
+        )
+        setSelectedCertId((current) =>
+          current && certRows.some((row) => row.certificate_id === current) ? current : null,
+        )
+        setExpandedBatchIds((previous) => {
+          const valid = previous.filter((id) => batchRows.some((row) => row.batch_id === id))
+          if (valid.length) return valid
+          const first = batchRows[0]?.batch_id
+          return first ? [first] : []
+        })
+        setError("")
+      })
+      .catch((reason) => setError(errorMessage(reason, "Unable to load batches.")))
+      .finally(() => setLoading(false))
+  }, [])
+
+  useEffect(() => {
+    load()
+  }, [load])
+
+  const countsByBatch = useMemo(() => countByBatch(certificates), [certificates])
+
+  const filteredBatches = useMemo(
+    () =>
+      batches.filter(
+        (batch) =>
+          (status === "All" || batch.status === status) &&
+          batch.batch_name.toLowerCase().includes(query.toLowerCase()),
+      ),
+    [batches, query, status],
   )
+
+  const certsByBatch = useMemo(() => {
+    const map = new Map<string, CertificateWithBatch[]>()
+    for (const certificate of certificates) {
+      const list = map.get(certificate.batch_id) ?? []
+      list.push(certificate)
+      map.set(certificate.batch_id, list)
+    }
+    for (const list of map.values()) {
+      list.sort((a, b) => (a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : 0))
+    }
+    return map
+  }, [certificates])
+
+  const selectedBatch = batches.find((batch) => batch.batch_id === selectedBatchId) ?? null
+  const batchCertificates = selectedBatch ? certsByBatch.get(selectedBatch.batch_id) ?? [] : []
+  const selectedCert =
+    batchCertificates.find((certificate) => certificate.certificate_id === selectedCertId) ?? null
+  const counts = selectedBatch
+    ? countsByBatch.get(selectedBatch.batch_id) ?? {
+        total: 0,
+        completed: 0,
+        processing: 0,
+        needs_review: 0,
+        failed: 0,
+      }
+    : null
+
+  const toggleBatch = (batchId: string) => {
+    setSelectedBatchId(batchId)
+    setSelectedCertId(null)
+    setExpandedBatchIds((previous) =>
+      previous.includes(batchId)
+        ? previous.filter((id) => id !== batchId)
+        : [...previous, batchId],
+    )
+  }
+
+  const openCertificate = (batchId: string, certificateId: string) => {
+    setSelectedBatchId(batchId)
+    setSelectedCertId(certificateId)
+    setExpandedBatchIds((previous) =>
+      previous.includes(batchId) ? previous : [...previous, batchId],
+    )
+  }
+
+  const handleCertChanged = (updated: Certificate) => {
+    setCertificates((rows) =>
+      rows.map((row) =>
+        row.certificate_id === updated.certificate_id ? { ...row, ...updated } : row,
+      ),
+    )
+  }
+
+  const handleCertDeleted = (certificateId: string) => {
+    setCertificates((rows) => rows.filter((row) => row.certificate_id !== certificateId))
+    setSelectedCertId((current) => (current === certificateId ? null : current))
+  }
+
+  const handleDeleteBatch = async (batch: Batch) => {
+    if (
+      !window.confirm(
+        `Delete batch "${batch.batch_name}" and all of its certificates? This cannot be undone.`,
+      )
+    )
+      return
+    setDeletingId(batch.batch_id)
+    setError("")
+    try {
+      await deleteBatch(batch)
+      const remaining = batches.filter((row) => row.batch_id !== batch.batch_id)
+      setBatches(remaining)
+      setCertificates((rows) => rows.filter((row) => row.batch_id !== batch.batch_id))
+      setExpandedBatchIds((previous) => previous.filter((id) => id !== batch.batch_id))
+      setSelectedBatchId((current) =>
+        current === batch.batch_id ? remaining[0]?.batch_id ?? null : current,
+      )
+      setSelectedCertId(null)
+    } catch (reason) {
+      setError(errorMessage(reason, "Unable to delete the batch."))
+    } finally {
+      setDeletingId(null)
+    }
+  }
+
   return (
     <div className="page jobs-page">
       <div className="jobs-layout">
         <aside className="jobs-sidebar">
           <div className="sidebar-heading">
-            <h1>Certificates</h1>
-            <button
-              onClick={() => {
-                setQuery("")
-                setType("All")
-                setStatus("All")
-              }}
-              aria-label="Reset filters"
-            >
+            <h1>Batches</h1>
+            <button onClick={load} aria-label="Refresh batches" title="Refresh">
               <Icon name="refresh" size={16} />
             </button>
           </div>
-          <SearchField
-            value={query}
-            onChange={setQuery}
-            placeholder="Search certificates..."
-          />
-          <div className="filters">
-            <select
-              value={type}
-              onChange={(e) => setType(e.target.value)}
-              aria-label="Certificate type"
-            >
-              <option>All</option>
-              <option>IELTS</option>
-              <option>TOEFL</option>
-              <option>TOEIC</option>
-            </select>
+          <SearchField value={query} onChange={setQuery} placeholder="Search batches..." />
+          <div className="filters single">
             <select
               value={status}
-              onChange={(e) => setStatus(e.target.value)}
-              aria-label="Job status"
+              onChange={(event) => setStatus(event.target.value)}
+              aria-label="Batch status"
             >
               <option>All</option>
-              <option>Completed</option>
-              <option>Processing</option>
+              {batchStatuses.map((value) => (
+                <option key={value} value={value}>
+                  {statusLabels[value]}
+                </option>
+              ))}
             </select>
           </div>
           <div className="status-legend">
-            <StatusPill status="Completed" />
-            <StatusPill status="Processing" />
+            <span>{loading ? "Loading..." : `${filteredBatches.length} batches`}</span>
           </div>
-          <div className="job-items">
-            {filtered.map((job) => (
-              <button
-                key={job.id}
-                className={
-                  selected?.id === job.id ? "job-item selected" : "job-item"
-                }
-                onClick={() => setSelected(job)}
-              >
-                <span>
-                  <StatusPill status={job.status} />
-                  <b>{job.id}</b>
-                  <small>Certificate: {job.type}</small>
-                </span>
-                <Icon name="chevron" size={16} />
-              </button>
-            ))}
-            {!filtered.length && (
-              <div className="empty-list">No certificates found.</div>
+          <div className="job-items batch-tree">
+            {filteredBatches.map((batch) => {
+              const batchCounts = countsByBatch.get(batch.batch_id)
+              const expanded = expandedBatchIds.includes(batch.batch_id)
+              const batchCerts = certsByBatch.get(batch.batch_id) ?? []
+              return (
+                <div className="batch-group" key={batch.batch_id}>
+                  <button
+                    className={
+                      selectedBatchId === batch.batch_id && !selectedCertId
+                        ? "job-item selected"
+                        : "job-item"
+                    }
+                    onClick={() => toggleBatch(batch.batch_id)}
+                    aria-expanded={expanded}
+                  >
+                    <span>
+                      <StatusPill status={batch.status} />
+                      <b>{batch.batch_name}</b>
+                      <small>
+                        {batchCounts?.total ?? 0} certificates · {batchCounts?.completed ?? 0}{" "}
+                        completed
+                        {batchCounts?.failed ? ` · ${batchCounts.failed} failed` : ""}
+                      </small>
+                    </span>
+                    <span className={expanded ? "chevron open" : "chevron"}>
+                      <Icon name="chevron" size={16} />
+                    </span>
+                  </button>
+                  {expanded && (
+                    <div className="batch-cert-sublist">
+                      {batchCerts.map((certificate) => (
+                        <button
+                          key={certificate.certificate_id}
+                          className={
+                            selectedCertId === certificate.certificate_id
+                              ? "batch-cert-subitem selected"
+                              : "batch-cert-subitem"
+                          }
+                          onClick={() => openCertificate(batch.batch_id, certificate.certificate_id)}
+                        >
+                          <StatusPill status={certificate.status} />
+                          <span>
+                            <b>{certificate.certificate_name}</b>
+                            <small>{certificate.certificate_type ?? "Type pending"}</small>
+                          </span>
+                        </button>
+                      ))}
+                      {!batchCerts.length && (
+                        <div className="batch-cert-empty">This batch has no certificates.</div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )
+            })}
+            {!loading && !filteredBatches.length && (
+              <div className="empty-list">No batches found.</div>
             )}
+            {error && !selectedBatch && <div className="empty-list">{error}</div>}
           </div>
         </aside>
         <section className="job-detail">
-          {selected ? (
+          {selectedBatch && counts ? (
             <>
               <header>
                 <div>
-                  <h2>Record: {selected.id}</h2>
-                  <p>Certificate: {selected.type}</p>
+                  <h2>{selectedBatch.batch_name}</h2>
+                  <p>
+                    Created {formatDate(selectedBatch.created_at)} · Updated{" "}
+                    {formatDate(selectedBatch.updated_at)}
+                  </p>
                 </div>
-                <StatusPill status={selected.status} />
+                <div className="detail-actions">
+                  <StatusPill status={selectedBatch.status} />
+                  <button
+                    className="icon-button danger"
+                    onClick={() => handleDeleteBatch(selectedBatch)}
+                    disabled={deletingId === selectedBatch.batch_id}
+                    aria-label="Delete batch"
+                    title="Delete batch"
+                  >
+                    <Icon name="trash" size={17} />
+                  </button>
+                </div>
               </header>
               <div className="detail-body">
-                <h3>Certificate Details - 001</h3>
-                <div className="detail-card">
-                  <CertificatePreview />
-                  <div className="detail-fields">
-                    <label>
-                      Full Name
-                      <input value={selected.holder} readOnly />
-                    </label>
-                    <label>
-                      Certificate Type
-                      <input value={selected.type} readOnly />
-                    </label>
-                    <label>
-                      Certificate ID
-                      <input
-                        value={`${selected.type}-25-${selected.id.slice(-3)}`}
-                        readOnly
-                      />
-                    </label>
-                    <label>
-                      Overall Score
-                      <input value={selected.score} readOnly />
-                    </label>
-                    <label>
-                      Test Date
-                      <input value="15 May 2025" readOnly />
-                    </label>
-                    <label>
-                      Expiry Date
-                      <input value="15 May 2027" readOnly />
-                    </label>
-                  </div>
+                {error && <p className="save-error">{error}</p>}
+                <div className="batch-summary">
+                  <span>
+                    <small>Certificates</small>
+                    <b>{counts.total}</b>
+                  </span>
+                  <span>
+                    <small>Completed</small>
+                    <b>{counts.completed}</b>
+                  </span>
+                  <span>
+                    <small>Processing</small>
+                    <b>{counts.processing}</b>
+                  </span>
+                  <span>
+                    <small>Needs review</small>
+                    <b>{counts.needs_review}</b>
+                  </span>
+                  <span>
+                    <small>Failed</small>
+                    <b>{counts.failed}</b>
+                  </span>
                 </div>
+                {selectedCert ? (
+                  <div className="batch-cert-detail">
+                    <CertificateDetail
+                      key={selectedCert.certificate_id}
+                      certificate={selectedCert}
+                      batchName={selectedBatch.batch_name}
+                      onChanged={handleCertChanged}
+                      onDeleted={handleCertDeleted}
+                    />
+                  </div>
+                ) : (
+                  <div className="batch-hint">
+                    <Icon name="file" size={22} />
+                    <p>
+                      {batchCertificates.length
+                        ? "Choose a certificate under this batch in the left panel to view and edit its details."
+                        : "This batch has no certificates yet."}
+                    </p>
+                  </div>
+                )}
               </div>
             </>
           ) : (
@@ -724,8 +1187,12 @@ function JobListPage() {
               <span className="empty-icon">
                 <Icon name="file" size={30} />
               </span>
-              <h2>Choose a certificate</h2>
-              <p>Select a job from the list to see its extracted details.</p>
+              <h2>Choose a batch</h2>
+              <p>
+                {loading
+                  ? "Loading batches..."
+                  : "Select a batch on the left, then expand it to open its certificates."}
+              </p>
             </div>
           )}
         </section>
@@ -734,399 +1201,489 @@ function JobListPage() {
   )
 }
 
-function readableKey(key: string) {
-  return key.replace(/([A-Z])/g, " $1").replace(/[_-]/g, " ").replace(/^./, (letter) => letter.toUpperCase())
+const allowedFilePattern = /\.(pdf|png|jpe?g|webp)$/i
+const maxFileSize = 15 * 1024 * 1024
+
+type UploadItemStatus =
+  | "queued"
+  | "uploading"
+  | "ocr"
+  | "extracting"
+  | "completed"
+  | "needs_review"
+  | "failed"
+
+type UploadItem = {
+  id: string
+  file: File
+  status: UploadItemStatus
+  message?: string
 }
 
-function CertificateListPage() {
-  const [query, setQuery] = useState("")
-  const [certificates, setCertificates] = useState<Certificate[]>([])
-  const [selected, setSelected] = useState<Certificate | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState("")
-
-  useEffect(() => {
-    listCertificates()
-      .then((records) => {
-        setCertificates(records)
-        setSelected(records[0] ?? null)
-      })
-      .catch((reason) => setError(reason instanceof Error ? reason.message : "Unable to load certificates."))
-      .finally(() => setLoading(false))
-  }, [])
-
-  const filtered = certificates.filter((certificate) =>
-    `${certificate.certificate_name} ${JSON.stringify(certificate.result)}`.toLowerCase().includes(query.toLowerCase()),
-  )
-  const statusLabel = (status: Certificate["status"]): JobStatus => status === "completed" ? "Completed" : "Processing"
-
-  return (
-    <div className="page jobs-page">
-      <div className="jobs-layout">
-        <aside className="jobs-sidebar">
-          <div className="sidebar-heading"><h1>Certificates</h1><button onClick={() => setQuery("")} aria-label="Reset search"><Icon name="refresh" size={16} /></button></div>
-          <SearchField value={query} onChange={setQuery} placeholder="Search certificates..." />
-          <div className="status-legend"><span>{loading ? "Loading..." : `${filtered.length} certificates`}</span></div>
-          <div className="job-items">
-            {filtered.map((certificate) => (
-              <button key={certificate.id} className={selected?.id === certificate.id ? "job-item selected" : "job-item"} onClick={() => setSelected(certificate)}>
-                <span><StatusPill status={statusLabel(certificate.status)} /><b>{certificate.certificate_name}</b><small>{String(certificate.result.certificateType ?? certificate.result.certificate_type ?? "Certificate")}</small></span>
-                <Icon name="chevron" size={16} />
-              </button>
-            ))}
-            {!loading && !filtered.length && <div className="empty-list">No certificates found.</div>}
-            {error && <div className="empty-list">{error}</div>}
-          </div>
-        </aside>
-        <section className="job-detail">
-          {selected ? (
-            <>
-              <header><div><h2>{selected.certificate_name}</h2><p>Saved {new Date(selected.created_at).toLocaleString()}</p></div><StatusPill status={statusLabel(selected.status)} /></header>
-              <div className="detail-body"><h3>Extracted certificate data</h3><div className="detail-card"><CertificatePreview /><div className="detail-fields">
-                {Object.entries(selected.result).map(([key, value]) => <label key={key}>{readableKey(key)}<input value={typeof value === "string" ? value : JSON.stringify(value)} readOnly /></label>)}
-              </div></div></div>
-            </>
-          ) : <div className="detail-empty"><span className="empty-icon"><Icon name="file" size={30} /></span><h2>Choose a certificate</h2><p>Select a certificate to see its extracted JSON fields.</p></div>}
-        </section>
-      </div>
-    </div>
-  )
+const uploadStatusLabels: Record<UploadItemStatus, string> = {
+  queued: "Queued",
+  uploading: "Uploading",
+  ocr: "Reading & scanning (OCR)",
+  extracting: "Extracting fields",
+  completed: "Completed",
+  needs_review: "Needs review",
+  failed: "Failed",
 }
 
-const stepNames = [
-  ["Certificate Details", "Add a name and note"],
-  ["Upload Certificate", "Choose a document"],
-  ["Review Certificate", "Review extracted information"],
-  ["Save", "Confirm certificate"],
-]
-
-function Stepper({ step }: { step: number }) {
-  return (
-    <div className="stepper">
-      {stepNames.map(([title, subtitle], index) => {
-        const number = index + 1
-        const complete = number < step || step === 4
-        return (
-          <div
-            className={`step ${number === step ? "current" : ""} ${
-              complete ? "complete" : ""
-            }`}
-            key={title}
-          >
-            <span className="step-dot">
-              {complete ? (
-                <Icon name="check" size={17} />
-              ) : (
-                String(number).padStart(2, "0")
-              )}
-            </span>
-            <strong>{title}</strong>
-            <small>{subtitle}</small>
-          </div>
-        )
-      })}
-    </div>
-  )
+function defaultBatchName() {
+  const now = new Date()
+  return `Batch ${now.toLocaleDateString("en-CA")} ${now.toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+  })}`
 }
 
-function JobProcessingPage() {
-  const [step, setStep] = useState(1)
-  const [jobInfo, setJobInfo] = useState({
-    type: "",
-    name: "",
-    note: "",
-  })
-  const [file, setFile] = useState<File | null>(null)
-  const [imageUrl, setImageUrl] = useState("")
-  const [extracting, setExtracting] = useState(false)
-  const [saving, setSaving] = useState(false)
-  const [saveError, setSaveError] = useState("")
+function UploadPage({
+  userId,
+  onNavigate,
+}: {
+  userId: string
+  onNavigate: (page: Page) => void
+}) {
+  const [batchName, setBatchName] = useState(defaultBatchName)
+  const [items, setItems] = useState<UploadItem[]>([])
   const [dragging, setDragging] = useState(false)
-  const [data, setData] = useState<Record<string, unknown>>({})
-  const [validation, setValidation] = useState<ValidationReport | undefined>()
-  const [engine, setEngine] = useState<string | undefined>()
+  const [running, setRunning] = useState(false)
+  const [error, setError] = useState("")
+  const [finished, setFinished] = useState<{
+    batchId: string
+    name: string
+    completed: number
+    needsReview: number
+    failed: number
+  } | null>(null)
+  const [review, setReview] = useState<{
+    batchId: string
+    batchName: string
+    certificates: Certificate[]
+    index: number
+  } | null>(null)
+  const [reviewLoading, setReviewLoading] = useState(false)
+  const [reviewError, setReviewError] = useState("")
 
-  useEffect(
-    () => () => {
-      if (imageUrl) URL.revokeObjectURL(imageUrl)
-    },
-    [imageUrl],
-  )
+  const updateItem = (id: string, patch: Partial<UploadItem>) => {
+    setItems((previous) => previous.map((item) => (item.id === id ? { ...item, ...patch } : item)))
+  }
 
-  const pickFile = (incoming?: File) => {
-    if (!incoming) return
-    if (imageUrl) URL.revokeObjectURL(imageUrl)
-    setFile(incoming)
-    setImageUrl(
-      incoming.type.startsWith("image/") ? URL.createObjectURL(incoming) : "",
+  const addFiles = (list: FileList | File[]) => {
+    if (running) return
+    const incoming = Array.from(list)
+    if (!incoming.length) return
+    const accepted: UploadItem[] = []
+    const rejected: string[] = []
+    for (const file of incoming) {
+      if (!allowedFilePattern.test(file.name) || file.size > maxFileSize) {
+        rejected.push(file.name)
+        continue
+      }
+      accepted.push({ id: crypto.randomUUID(), file, status: "queued" })
+    }
+    if (accepted.length) {
+      setItems((previous) => [...previous, ...accepted])
+      setFinished(null)
+    }
+    setError(
+      rejected.length
+        ? `Skipped ${rejected.join(", ")} — only PDF, PNG, JPG or WEBP files up to 15 MB are supported.`
+        : "",
     )
   }
-  const beginExtraction = async () => {
-    if (!file) return
-    setExtracting(true)
-    setSaveError("")
+
+  const removeItem = (id: string) => {
+    if (!running) setItems((previous) => previous.filter((item) => item.id !== id))
+  }
+
+  const reset = () => {
+    setItems([])
+    setBatchName(defaultBatchName())
+    setError("")
+    setFinished(null)
+    setReview(null)
+    setReviewError("")
+    setReviewLoading(false)
+  }
+
+  const openReview = async (batchId: string, batchName: string) => {
+    setReviewLoading(true)
+    setReviewError("")
     try {
-      const extraction = await extractCertificate(file, jobInfo.type === "IELTS")
-      setData(extraction.fields)
-      setValidation(extraction.validation)
-      setEngine(extraction.engine)
-      setStep(3)
-    } catch (error) {
-      setSaveError(
-        error instanceof Error
-          ? error.message
-          : "OCR could not process this certificate.",
-      )
+      const certificates = await listCertificatesByBatch(batchId)
+      setReview({ batchId, batchName, certificates, index: 0 })
+    } catch (reason) {
+      setReviewError(errorMessage(reason, "Unable to load the batch certificates."))
     } finally {
-      setExtracting(false)
+      setReviewLoading(false)
     }
   }
-  const next = async () => {
-    if (step === 1) setStep(2)
-    else if (step === 2) beginExtraction()
-    else if (step === 3) {
-      if (!file) return
-      setSaving(true)
-      setSaveError("")
-      try {
-        await saveCertificate(file, data, jobInfo.name)
-        setStep(4)
-      } catch (error) {
-        setSaveError(
-          error instanceof Error
-            ? error.message
-            : "Unable to save the certificate.",
-        )
-      } finally {
-        setSaving(false)
+
+  const reviewCertificateChanged = (updated: Certificate) => {
+    setReview((previous) =>
+      previous
+        ? {
+            ...previous,
+            certificates: previous.certificates.map((certificate) =>
+              certificate.certificate_id === updated.certificate_id ? updated : certificate,
+            ),
+          }
+        : previous,
+    )
+  }
+
+  const reviewCertificateDeleted = (certificateId: string) => {
+    setReview((previous) => {
+      if (!previous) return previous
+      const certificates = previous.certificates.filter(
+        (certificate) => certificate.certificate_id !== certificateId,
+      )
+      return {
+        ...previous,
+        certificates,
+        index: Math.min(previous.index, Math.max(certificates.length - 1, 0)),
       }
-    } else {
-      setStep(1)
-      setFile(null)
-      setImageUrl("")
-      setValidation(undefined)
-      setEngine(undefined)
-    }
+    })
   }
-  const isNextDisabled =
-    (step === 1 && (!jobInfo.type || !jobInfo.name)) ||
-    (step === 2 && !file) ||
-    extracting ||
-    saving
+
+  const doneCount = items.filter(
+    (item) => item.status === "completed" || item.status === "needs_review" || item.status === "failed",
+  ).length
+  const currentItem = items.find(
+    (item) => item.status === "uploading" || item.status === "ocr" || item.status === "extracting",
+  )
+
+  const runBatch = async () => {
+    if (running || !items.length || !batchName.trim() || !userId) return
+    setRunning(true)
+    setError("")
+    setFinished(null)
+    setItems((previous) =>
+      previous.map((item) => ({ ...item, status: "queued", message: undefined })),
+    )
+
+    let batch: Batch
+    try {
+      batch = await createBatch(batchName, userId)
+    } catch (reason) {
+      setError(errorMessage(reason, "Unable to create the batch."))
+      setRunning(false)
+      return
+    }
+
+    let completedCount = 0
+    let needsReviewCount = 0
+    let failedCount = 0
+    let batchStarted = false
+
+    for (const item of items) {
+      const certificateId = crypto.randomUUID()
+      const certificateName = item.file.name.replace(/\.[^.]+$/, "") || item.file.name
+      const path = certificateStoragePath(userId, batch.batch_id, certificateId, item.file.name)
+
+      try {
+        await createCertificateRecord({
+          certificate_id: certificateId,
+          user_id: userId,
+          batch_id: batch.batch_id,
+          certificate_name: certificateName,
+          source_file_path: path,
+        })
+      } catch (reason) {
+        failedCount += 1
+        updateItem(item.id, {
+          status: "failed",
+          message: errorMessage(reason, "Could not create the certificate record."),
+        })
+        continue
+      }
+
+      try {
+        updateItem(item.id, { status: "uploading" })
+        await uploadCertificateFile(path, item.file)
+
+        if (!batchStarted) {
+          batchStarted = true
+          await updateBatchStatus(batch.batch_id, "processing")
+        }
+
+        updateItem(item.id, { status: "ocr" })
+        await updateCertificate(certificateId, { status: "processing" })
+
+        // The backend runs OCR and field extraction in one request; switch the
+        // displayed stage by estimate so the user can see both steps.
+        const extractionPromise = extractCertificate(item.file)
+        const stageTimer = setTimeout(() => {
+          updateItem(item.id, { status: "extracting" })
+        }, 8000)
+        const extraction = await extractionPromise.finally(() => clearTimeout(stageTimer))
+        const result = extraction.fields ?? {}
+        const certificateType = readCertificateType(result)
+        const status: CertificateStatus = extraction.validation?.needs_review
+          ? "needs_review"
+          : "completed"
+        await updateCertificate(certificateId, { status, result, certificate_type: certificateType })
+        updateItem(item.id, { status })
+        if (status === "needs_review") needsReviewCount += 1
+        else completedCount += 1
+      } catch (reason) {
+        failedCount += 1
+        updateItem(item.id, {
+          status: "failed",
+          message: errorMessage(reason, "OCR could not process this file."),
+        })
+        try {
+          await updateCertificate(certificateId, { status: "failed" })
+        } catch {
+          // Best effort: the certificate row already exists and stays visible in the batch.
+        }
+      }
+    }
+
+    try {
+      await updateBatchStatus(
+        batch.batch_id,
+        completedCount + needsReviewCount === 0 ? "failed" : "completed",
+      )
+    } catch (reason) {
+      setError(errorMessage(reason, "The batch finished but its final status could not be saved."))
+    }
+
+    setFinished({
+      batchId: batch.batch_id,
+      name: batch.batch_name,
+      completed: completedCount,
+      needsReview: needsReviewCount,
+      failed: failedCount,
+    })
+    setRunning(false)
+  }
+
+  if (review) {
+    const currentReview = review.certificates[review.index]
+    return (
+      <div className="page processing-page">
+        <div className="content processing-content">
+          <div className="processing-heading">
+            <div>
+              <span>Review</span>
+              <h1>Batch Upload</h1>
+            </div>
+            <span className="draft-badge">
+              {review.certificates.length
+                ? `${review.index + 1} of ${review.certificates.length}`
+                : "0 certificates"}
+            </span>
+          </div>
+          <section className="workflow-card review-card">
+            <div className="review-toolbar">
+              <div>
+                <b>{review.batchName}</b>
+                <small>
+                  Check the extracted data, edit if needed, then continue to the next certificate.
+                </small>
+              </div>
+              <div className="detail-actions">
+                <button className="button secondary small" onClick={() => setReview(null)}>
+                  Back
+                </button>
+                <button
+                  className="button secondary small"
+                  disabled={review.index === 0}
+                  onClick={() =>
+                    setReview((previous) =>
+                      previous
+                        ? { ...previous, index: Math.max(previous.index - 1, 0) }
+                        : previous,
+                    )
+                  }
+                >
+                  Previous
+                </button>
+                <button
+                  className="button primary small"
+                  disabled={review.index >= review.certificates.length - 1}
+                  onClick={() =>
+                    setReview((previous) =>
+                      previous
+                        ? {
+                            ...previous,
+                            index: Math.min(
+                              previous.index + 1,
+                              previous.certificates.length - 1,
+                            ),
+                          }
+                        : previous,
+                    )
+                  }
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+            {currentReview ? (
+              <div className="batch-cert-detail review-cert">
+                <CertificateDetail
+                  key={currentReview.certificate_id}
+                  certificate={currentReview}
+                  batchName={review.batchName}
+                  onChanged={reviewCertificateChanged}
+                  onDeleted={reviewCertificateDeleted}
+                />
+              </div>
+            ) : (
+              <div className="batch-hint">
+                <Icon name="file" size={22} />
+                <p>No certificates left in this batch to review.</p>
+              </div>
+            )}
+            <div className="review-footer">
+              <span>
+                {review.certificates.length} certificate
+                {review.certificates.length === 1 ? "" : "s"} in this batch
+              </span>
+              <button className="button primary small" onClick={reset}>
+                Done
+              </button>
+            </div>
+          </section>
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div className="page processing-page">
       <div className="content processing-content">
         <div className="processing-heading">
           <div>
-            <span>Certificate workflow</span>
-            <h1>Add New Certificate</h1>
+            <span>Upload</span>
+            <h1>Batch Upload</h1>
           </div>
-          <span className="draft-badge">Draft auto-saved</span>
+          <span className="draft-badge">
+            {items.length} file{items.length === 1 ? "" : "s"} selected
+          </span>
         </div>
-        <Stepper step={step} />
-        <section className="workflow-card">
-          {step === 1 && (
-            <div className="job-form">
-              <label>
-                Certificate type <em>*</em>
-                <select
-                  value={jobInfo.type}
-                  onChange={(e) =>
-                    setJobInfo({ ...jobInfo, type: e.target.value })
-                  }
-                >
-                  <option value="" disabled>Select a certificate type</option>
-                  <option>IELTS</option>
-                  <option>TOEFL iBT</option>
-                  <option>TOEIC</option>
-                  <option>PTE Academic</option>
-                  <option>Cambridge English</option>
-                  <option>Aptis</option>
-                  <option>Duolingo English Test</option>
-                  <option>Other English Certificate</option>
-                </select>
-              </label>
-              <label>
-                Certificate name <em>*</em>
-                <input
-                  value={jobInfo.name}
-                  onChange={(e) =>
-                    setJobInfo({ ...jobInfo, name: e.target.value })
-                  }
-                />
-              </label>
-              <label className="full">
-                Notes
-                <textarea
-                  placeholder="Add an optional note about this certificate..."
-                  value={jobInfo.note}
-                  onChange={(e) =>
-                    setJobInfo({ ...jobInfo, note: e.target.value })
-                  }
-                />
-              </label>
-            </div>
-          )}
-          {step === 2 && (
-            <div className="upload-stage">
-              {!file ? (
-                <label
-                  className={dragging ? "dropzone dragging" : "dropzone"}
-                  onDragOver={(e: DragEvent) => {
-                    e.preventDefault()
-                    setDragging(true)
-                  }}
-                  onDragLeave={() => setDragging(false)}
-                  onDrop={(e: DragEvent) => {
-                    e.preventDefault()
-                    setDragging(false)
-                    pickFile(e.dataTransfer.files[0])
-                  }}
-                >
-                  <input
-                    type="file"
-                    accept=".png,.jpg,.jpeg,.pdf"
-                    onChange={(e: ChangeEvent<HTMLInputElement>) =>
-                      pickFile(e.target.files?.[0])
-                    }
-                  />
-                  <span className="upload-icon">
-                    <Icon name="upload" size={34} />
-                  </span>
-                  <h2>Upload an English certificate</h2>
-                  <p>Drag and drop a PDF or image here, or click to browse.</p>
-                  <small>PDF, PNG, JPG or WEBP · Maximum 15 MB</small>
-                </label>
-              ) : (
-                <div className="file-ready">
-                  <CertificatePreview compact imageUrl={imageUrl} />
-                  <div>
-                    <span className="ready-check">
-                      <Icon name="check" />
-                    </span>
-                    <h2>{file.name}</h2>
-                    <p>
-                      {(file.size / 1024 / 1024).toFixed(2)} MB · Ready for OCR
-                      extraction
-                    </p>
-                    <button
-                      className="text-button"
-                      onClick={() => {
-                        setFile(null)
-                        setImageUrl("")
-                      }}
-                    >
-                      Choose another file
-                    </button>
-                  </div>
-                </div>
-              )}
-              {extracting && (
-                <div className="extracting">
-                  <span>
-                    <Icon name="spark" />
-                    OCR is reading your certificate. This can take 1-2 minutes...
-                  </span>
-                  <i>
-                    <b />
-                  </i>
-                </div>
-              )}
-              {saveError && <p className="save-error">{saveError}</p>}
-            </div>
-          )}
-          {step === 3 && (
-            <div className="review-stage">
-              <CertificatePreview imageUrl={imageUrl} />
-              <div className="review-form">
-                <div className="form-intro">
-                  <span className="ai-label">
-                    <Icon name="spark" size={14} /> {engine ? `Read with ${engine}` : "OCR complete"}
-                  </span>
-                  <h2>Review extracted information</h2>
-                  <p>Check and edit any field before confirming.</p>
-                </div>
-                {jobInfo.type === "IELTS" ? (
-                  <IeltsReviewGrid
-                    data={data}
-                    validation={validation}
-                    onChange={(key, value) => setData({ ...data, [key]: value })}
-                  />
-                ) : (
-                  Object.entries(data).map(([key, value]) => (
-                    <label key={key}>
-                      {readableKey(key)}
-                      <input
-                        value={typeof value === "string" ? value : JSON.stringify(value)}
-                        onChange={(event) => setData({ ...data, [key]: event.target.value })}
-                      />
-                    </label>
-                  ))
-                )}
-              </div>
-              {saveError && <p className="save-error">{saveError}</p>}
-            </div>
-          )}
-          {step === 4 && (
-            <div className="success-stage">
-              <span className="success-check">
-                <Icon name="check" size={26} />
+        <section className="workflow-card upload-card">
+          <div className="job-form">
+            <label className="full">
+              Batch name <em>*</em>
+              <input
+                value={batchName}
+                onChange={(event) => setBatchName(event.target.value)}
+                disabled={running}
+                placeholder="e.g. IELTS intake May"
+              />
+            </label>
+          </div>
+          <div className="upload-stage">
+            <label
+              className={`dropzone ${dragging ? "dragging" : ""} ${items.length ? "compact" : ""}`}
+              onDragOver={(event: DragEvent) => {
+                event.preventDefault()
+                if (!running) setDragging(true)
+              }}
+              onDragLeave={() => setDragging(false)}
+              onDrop={(event: DragEvent) => {
+                event.preventDefault()
+                setDragging(false)
+                if (event.dataTransfer.files?.length) addFiles(event.dataTransfer.files)
+              }}
+            >
+              <input
+                type="file"
+                multiple
+                accept=".pdf,.png,.jpg,.jpeg,.webp"
+                disabled={running}
+                onChange={(event: ChangeEvent<HTMLInputElement>) => {
+                  if (event.target.files?.length) addFiles(event.target.files)
+                  event.target.value = ""
+                }}
+              />
+              <span className="upload-icon">
+                <Icon name="upload" size={items.length ? 24 : 34} />
               </span>
-              <span>Processing complete</span>
-              <h2>Certificate verified and saved</h2>
-              <p>
-                The extracted information for{" "}
-                <strong>
-                  {String(data.fullName ?? data.holder_name ?? jobInfo.name)}
-                </strong>{" "}
-                has been confirmed and added to the certificate registry.
-              </p>
-              <div className="confirmation-meta">
-                <span>
-                  <small>Certificate name</small>
-                  <b>{jobInfo.name}</b>
-                </span>
-                <span>
-                  <small>Certificate</small>
-                  <b>
-                    {String(
-                      data.certificateType ??
-                        data.certificate_type ??
-                        jobInfo.type,
+              <h2>{items.length ? "Add more files" : "Upload English certificates"}</h2>
+              <p>Drag and drop one or many PDF or image files here, or click to browse.</p>
+              <small>
+                PDF, PNG, JPG or WEBP · Maximum 15 MB per file · Every upload becomes one
+                batch
+              </small>
+            </label>
+
+            {items.length > 0 && (
+              <div className="file-queue">
+                {items.map((item) => (
+                  <div className="queue-item" key={item.id}>
+                    <span className="queue-icon">
+                      <Icon name="file" size={16} />
+                    </span>
+                    <div className="queue-info">
+                      <b>{item.file.name}</b>
+                      <small>{(item.file.size / 1024 / 1024).toFixed(2)} MB</small>
+                    </div>
+                    {item.status === "queued" && (
+                      <button
+                        type="button"
+                        className="icon-button"
+                        onClick={() => removeItem(item.id)}
+                        disabled={running}
+                        aria-label={`Remove ${item.file.name}`}
+                      >
+                        <Icon name="close" size={15} />
+                      </button>
                     )}
-                  </b>
-                </span>
-                <span>
-                  <small>Score</small>
-                  <b>{String(data.overall_band ?? data.overallScore ?? data.score ?? "—")}</b>
-                </span>
+                  </div>
+                ))}
               </div>
-            </div>
-          )}
+            )}
+
+            {error && <p className="save-error">{error}</p>}
+            {reviewError && <p className="save-error">{reviewError}</p>}
+            {running && (
+              <div className="extracting">
+                <span>
+                  <Icon name="spark" />
+                  {currentItem
+                    ? `${uploadStatusLabels[currentItem.status]} · ${currentItem.file.name}`
+                    : "Finishing batch..."}
+                </span>
+                <i>
+                  <b />
+                </i>
+              </div>
+            )}
+          </div>
         </section>
         <div className="workflow-actions">
-          <button
-            className="button secondary"
-            disabled={step === 1 || extracting}
-            onClick={() => setStep(Math.max(1, step - 1))}
-          >
-            Previous
-          </button>
-          <span>Step {step} of 4</span>
+          <span />
+          <span>
+            {running
+              ? `${doneCount}/${items.length} done`
+              : items.length
+                ? `${items.length} file${items.length === 1 ? "" : "s"} ready`
+                : "Choose at least one file"}
+          </span>
           <button
             className="button primary"
-            disabled={isNextDisabled}
-            onClick={next}
+            disabled={running || reviewLoading || !items.length || !batchName.trim()}
+            onClick={() => {
+              if (finished && !running) {
+                void openReview(finished.batchId, finished.name)
+              } else {
+                void runBatch()
+              }
+            }}
           >
-            {extracting
-              ? "Extracting..."
-              : saving
-                ? "Saving..."
-                : step === 4
-                  ? "Add another certificate"
-                  : step === 3
-                    ? "Confirm & Save"
-                    : "Continue"}
+            {running
+              ? "Processing..."
+              : reviewLoading
+                ? "Loading..."
+                : finished
+                  ? "Next"
+                  : "Upload & process batch"}
           </button>
         </div>
       </div>
@@ -1134,109 +1691,139 @@ function JobProcessingPage() {
   )
 }
 
-type Message = { from: "ai" | "user" text: string }
-function AssistantPage({ onNavigate }: { onNavigate: (page: Page) => void }) {
-  const [messages, setMessages] = useState<Message[]>([
-    {
-      from: "ai",
-      text: "Hello, I’m Nova. I can help you understand certificate data and resolve processing errors.",
-    },
-  ])
-  const [input, setInput] = useState("")
-  const send = (e: FormEvent) => {
-    e.preventDefault()
-    if (!input.trim()) return
-    const question = input.trim()
-    setMessages((old) => [
-      ...old,
-      { from: "user", text: question },
-      {
-        from: "ai",
-        text: question.toLowerCase().includes("error")
-          ? "There are flagged certificates with low-confidence IDs. Open Certificates to review their source documents."
-          : "I found certificates currently being processed. Open Certificates to review their status and extracted details.",
-      },
-    ])
-    setInput("")
+function AdminPage({ currentUserId }: { currentUserId: string }) {
+  const [users, setUsers] = useState<UserWithRoles[]>([])
+  const [query, setQuery] = useState("")
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState("")
+  const [busyId, setBusyId] = useState<string | null>(null)
+
+  const load = useCallback(() => {
+    setLoading(true)
+    listUsersWithRoles()
+      .then((rows) => {
+        setUsers(rows)
+        setError("")
+      })
+      .catch((reason) => setError(errorMessage(reason, "Unable to load users.")))
+      .finally(() => setLoading(false))
+  }, [])
+
+  useEffect(() => {
+    load()
+  }, [load])
+
+  const toggleAdmin = async (user: UserWithRoles) => {
+    const hasAdmin = user.roles.includes("admin")
+    setBusyId(user.user_id)
+    setError("")
+    try {
+      await setUserRole(user.user_id, "admin", !hasAdmin)
+      setUsers((previous) =>
+        previous.map((row) =>
+          row.user_id === user.user_id
+            ? { ...row, roles: hasAdmin ? ["user"] : ["admin", "user"] }
+            : row,
+        ),
+      )
+    } catch (reason) {
+      setError(errorMessage(reason, "Unable to update the role."))
+    } finally {
+      setBusyId(null)
+    }
   }
+
+  const filtered = users.filter((user) =>
+    `${user.email} ${user.username ?? ""} ${user.full_name ?? ""}`
+      .toLowerCase()
+      .includes(query.toLowerCase()),
+  )
+
   return (
-    <div className="page assistant-page">
-      <div className="assistant-layout">
-        <aside className="assistant-sidebar">
-          <span className="nova-mark">
-            <Icon name="spark" size={26} />
-          </span>
-          <h1>AI Assistant</h1>
-          <p>Ask questions about your certificates and extracted data.</p>
-          <h3>Try asking</h3>
-          {[
-            "Summarize certificate processing errors",
-            "Which certificates are still processing?",
-            "Show IELTS certificates above 7.0",
-          ].map((prompt) => (
-            <button key={prompt} onClick={() => setInput(prompt)}>
-              {prompt}
-            </button>
-          ))}
-          <div className="assistant-tip">
-            <Icon name="file" />
-            <span>
-              <b>Need to scan a certificate?</b>
-              <button onClick={() => onNavigate("processing")}>
-                Add a certificate
-              </button>
-            </span>
+    <div className="page">
+      <div className="content admin-content">
+        <div className="processing-heading">
+          <div>
+            <span>Administration</span>
+            <h1>Users &amp; roles</h1>
           </div>
-        </aside>
-        <section className="chat-panel">
-          <header>
-            <div>
-              <span className="online-dot" />
-              <div>
-                <h2>Nova</h2>
-                <p>Certificate intelligence assistant</p>
-              </div>
-            </div>
-            <span className="ai-label">
-              <Icon name="spark" size={13} />
-              AI powered
-            </span>
-          </header>
-          <div className="messages">
-            {messages.map((message, index) => (
-              <div className={`message ${message.from}`} key={index}>
-                {message.from === "ai" && (
-                  <span>
-                    <Icon name="spark" size={16} />
-                  </span>
-                )}
-                <p>{message.text}</p>
-              </div>
-            ))}
+          <button className="button secondary small" onClick={load} disabled={loading}>
+            <Icon name="refresh" size={14} /> Refresh
+          </button>
+        </div>
+        <div className="admin-toolbar">
+          <SearchField value={query} onChange={setQuery} placeholder="Search users..." />
+          <span>{loading ? "Loading..." : `${filtered.length} users`}</span>
+        </div>
+        <section className="panel table-panel">
+          <div className="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>User</th>
+                  <th>Email</th>
+                  <th>Roles</th>
+                  <th>Joined</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filtered.map((user) => {
+                  const hasAdmin = user.roles.includes("admin")
+                  const isSelf = user.user_id === currentUserId
+                  return (
+                    <tr key={user.user_id}>
+                      <td>
+                        <strong>{user.full_name || user.username || "—"}</strong>
+                        {user.username ? <small className="table-sub"> @{user.username}</small> : null}
+                      </td>
+                      <td>{user.email}</td>
+                      <td>
+                        <span className="role-tags">
+                          {user.roles.map((role) => (
+                            <span key={role} className={`role-tag ${role}`}>
+                              {role}
+                            </span>
+                          ))}
+                        </span>
+                      </td>
+                      <td>{formatDate(user.created_at)}</td>
+                      <td>
+                        <button
+                          className={`button small ${hasAdmin ? "secondary" : "primary"}`}
+                          disabled={busyId === user.user_id || isSelf}
+                          title={isSelf ? "You cannot change your own admin role" : undefined}
+                          onClick={() => toggleAdmin(user)}
+                        >
+                          {busyId === user.user_id
+                            ? "Saving..."
+                            : hasAdmin
+                              ? "Revoke admin"
+                              : "Make admin"}
+                        </button>
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
           </div>
-          <form className="chat-input" onSubmit={send}>
-            <input
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              placeholder="Ask Nova about certificates..."
-            />
-            <button aria-label="Send message">
-              <Icon name="send" size={18} />
-            </button>
-          </form>
+          {!loading && !filtered.length && <div className="empty-row">No users found.</div>}
+          {error && <div className="empty-row">{error}</div>}
         </section>
+        <p className="admin-note">
+          Every account gets the <b>user</b> role on sign-up. Grant <b>admin</b> here to let
+          someone view all batches and certificates, manage roles and delete records.
+        </p>
       </div>
     </div>
   )
 }
 
-function AuthGate({
-  onAuthenticated,
-}: {
-  onAuthenticated: (session: Session) => void
-}) {
+function AuthGate() {
   const [email, setEmail] = useState("")
   const [password, setPassword] = useState("")
+  const [username, setUsername] = useState("")
   const [mode, setMode] = useState<"signIn" | "signUp">("signIn")
   const [message, setMessage] = useState("")
   const [submitting, setSubmitting] = useState(false)
@@ -1251,12 +1838,16 @@ function AuthGate({
         : await supabase.auth.signUp({
             email,
             password,
-            options: { emailRedirectTo: window.location.origin },
+            options: {
+              emailRedirectTo: window.location.origin,
+              data: { username: username.trim() || undefined },
+            },
           })
     setSubmitting(false)
     if (response.error) return setMessage(response.error.message)
-    if (response.data.session) onAuthenticated(response.data.session)
-    else setMessage("Check your email to confirm your account, then sign in.")
+    if (!response.data.session) {
+      setMessage("Check your email to confirm your account, then sign in.")
+    }
   }
 
   return (
@@ -1274,6 +1865,16 @@ function AuthGate({
             required
           />
         </label>
+        {mode === "signUp" && (
+          <label>
+            Username (optional)
+            <input
+              value={username}
+              onChange={(event) => setUsername(event.target.value)}
+              placeholder="Defaults to your email name"
+            />
+          </label>
+        )}
         <label>
           Password
           <input
@@ -1310,35 +1911,99 @@ function AuthGate({
 }
 
 function getPageFromHash(): Page {
-  const page = window.location.hash.replace("#/", "") as Page
-  return navItems.some((item) => item.key === page) ? page : "home"
+  const page = window.location.hash.replace(/^#\/?/, "").split("?")[0] as Page
+  return pages.includes(page) ? page : "home"
 }
 
 export default function App() {
+  const [session, setSession] = useState<Session | null | undefined>(undefined)
+  const [roles, setRoles] = useState<RoleName[]>([])
   const [page, setPage] = useState<Page>(getPageFromHash)
+
+  useEffect(() => {
+    supabase.auth.getSession().then(({ data }) => setSession(data.session))
+    const { data: subscription } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      setSession(nextSession)
+    })
+    return () => subscription.subscription.unsubscribe()
+  }, [])
+
   useEffect(() => {
     const update = () => setPage(getPageFromHash())
     window.addEventListener("hashchange", update)
     return () => window.removeEventListener("hashchange", update)
   }, [])
+
+  const userId = session?.user.id
   useEffect(() => {
-    seedDemoCertificates().catch((error) => {
-      console.error("Unable to seed demo certificates", error)
-    })
+    if (!userId) {
+      setRoles([])
+      return
+    }
+    let cancelled = false
+    getCurrentUserRoles()
+      .then((nextRoles) => {
+        if (!cancelled) setRoles(nextRoles)
+      })
+      .catch(() => {
+        if (!cancelled) setRoles([])
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [userId])
+
+  const isAdmin = roles.includes("admin")
+
+  const navigate = useCallback(
+    (next: Page) => {
+      if (next === "admin" && !isAdmin) return
+      window.location.hash = `/${next}`
+      setPage(next)
+      window.scrollTo({ top: 0, behavior: "smooth" })
+    },
+    [isAdmin],
+  )
+
+  const signOut = useCallback(async () => {
+    await supabase.auth.signOut()
+    setPage("home")
+    window.location.hash = "/home"
   }, [])
-  const navigate = (next: Page) => {
-    window.location.hash = `/${next}`
-    setPage(next)
-    window.scrollTo({ top: 0, behavior: "smooth" })
-  }
+
   const content = useMemo(() => {
-    if (page === "jobs") return <CertificateListPage />
-    if (page === "processing") return <JobProcessingPage />
-    if (page === "assistant") return <AssistantPage onNavigate={navigate} />
+    if (!session) return null
+    if (page === "batches") return <BatchesPage />
+    if (page === "upload")
+      return <UploadPage userId={session.user.id} onNavigate={navigate} />
+    if (page === "admin" && isAdmin) return <AdminPage currentUserId={session.user.id} />
     return <HomePage onNavigate={navigate} />
-  }, [page])
+  }, [page, isAdmin, session, navigate])
+
+  if (session === undefined) {
+    return (
+      <main className="auth-page">
+        <p className="auth-loading">Loading SCANOVA...</p>
+      </main>
+    )
+  }
+
+  if (!session) return <AuthGate />
+
+  const metadata = session.user.user_metadata as
+    | { username?: string; full_name?: string }
+    | undefined
+  const displayName = metadata?.full_name || metadata?.username || ""
+
   return (
-    <AppShell page={page} onNavigate={navigate}>
+    <AppShell
+      page={page === "admin" && !isAdmin ? "home" : page}
+      onNavigate={navigate}
+      isAdmin={isAdmin}
+      email={session.user.email ?? ""}
+      displayName={displayName}
+      onSignOut={signOut}
+    >
       {content}
     </AppShell>
   )

@@ -181,13 +181,13 @@ def load_processor(name: str) -> Any:
     RobertaTokenizer for these checkpoints, which cannot take word boxes.
     """
     import transformers
-    from transformers import LayoutLMv3Processor, LayoutLMv3Tokenizer
+    from transformers import LayoutLMv3Processor, LayoutLMv3TokenizerFast
 
     # The PIL image processor avoids needing torchvision (transformers 5+).
     image_processor = getattr(transformers, "LayoutLMv3ImageProcessorPil", transformers.LayoutLMv3ImageProcessor)
     return LayoutLMv3Processor(
         image_processor=image_processor(apply_ocr=False),
-        tokenizer=LayoutLMv3Tokenizer.from_pretrained(name),
+        tokenizer=LayoutLMv3TokenizerFast.from_pretrained(name),
     )
 
 
@@ -425,6 +425,11 @@ def link_question_answers(entities: list[dict[str, Any]]) -> list[dict[str, Any]
 def _match_field(question: str) -> tuple[str | None, float, str | None]:
     """Which IELTS field a printed name means: (key, similarity, inline value).
     The inline value covers OCR lines like "Sex (M/F) F" that hold both."""
+    if _normalize_label(question) == "candidate":
+        return None, 0.0, None
+    sex_inline = re.search(r"^sex\s*\(?\s*m\s*/?\s*f\s*\)?\s+([mf])$", question, re.I)
+    if sex_inline:
+        return "sex", 1.0, sex_inline.group(1).upper()
     best: tuple[str | None, float, str | None] = (None, 0.0, None)
     tokens = _normalize_label(question).split()
     for key, aliases in FIELD_ALIASES.items():
@@ -447,6 +452,7 @@ def demo_fields(
     entities: list[dict[str, Any]],
     pairs: list[dict[str, Any]],
     boxes_out: dict[str, list[int]] | None = None,
+    predictions: list[dict[str, Any]] | None = None,
 ) -> dict[str, str | None]:
     """The IELTS fields read from a demo-model page; everything else is dropped.
     boxes_out, when given, receives the image box each value came from."""
@@ -468,6 +474,72 @@ def demo_fields(
         fields[key] = value
         if box and boxes_out is not None:
             boxes_out[key] = box
+
+    # FUNSD may call the printed "ID" an ANSWER. Read the full Candidate ID
+    # row before accepting a value from its question/answer pairs.
+    for question in entities:
+        if question["label"] != "QUESTION" or _normalize_label(question["text"]) != "candidate":
+            continue
+        qbox = question["box"]
+        height = max(qbox[3] - qbox[1], 1)
+        ids = [entity for entity in entities
+               if entity["text"].strip().upper() == "ID"
+               and 0 <= entity["box"][0] - qbox[2] <= 2 * height
+               and abs(entity["box"][1] - qbox[1]) <= height]
+        if not ids:
+            continue
+        label = min(ids, key=lambda entity: entity["box"][0])
+        values = [entity for entity in entities
+                  if entity["label"] == "ANSWER"
+                  and re.fullmatch(r"[A-Za-z0-9-]{5,30}", entity["text"].strip())
+                  and 0 <= entity["box"][0] - label["box"][2] <= 5 * height
+                  and abs(entity["box"][1] - qbox[1]) <= height]
+        if values:
+            value = min(values, key=lambda entity: entity["box"][0])
+            fields["candidate_id"] = value["text"]
+            if boxes_out is not None:
+                boxes_out["candidate_id"] = value["box"]
+            break
+
+    if fields["sex"] not in {"M", "F"}:
+        for question in entities:
+            if question["label"] != "QUESTION" or not _normalize_label(question["text"]).startswith("sex"):
+                continue
+            qbox = question["box"]
+            height = max(qbox[3] - qbox[1], 1)
+            values = [entity for entity in entities
+                      if entity["text"].strip().upper() in {"M", "F"}
+                      and 0 <= entity["box"][0] - qbox[2] <= 5 * height
+                      and abs(entity["box"][1] - qbox[1]) <= height]
+            if values:
+                value = min(values, key=lambda entity: entity["box"][0])
+                fields["sex"] = value["text"].strip().upper()
+                if boxes_out is not None:
+                    boxes_out["sex"] = value["box"]
+                break
+
+    if fields["candidate_number"] is None:
+        centre = next((entity for entity in entities if entity["label"] == "QUESTION"
+                       and _normalize_label(entity["text"]).startswith(("centre number", "cente number"))), None)
+        date_label = next((entity for entity in entities if entity["label"] == "QUESTION"
+                           and _normalize_label(entity["text"]).startswith(("date", "dati"))), None)
+        if centre and date_label:
+            row_height = max(centre["box"][3] - centre["box"][1], 1)
+            if abs(date_label["box"][1] - centre["box"][1]) <= row_height:
+                candidates = [entity for entity in entities
+                              if entity["label"] == "ANSWER"
+                              and re.fullmatch(r"\d{6}", entity["text"].strip())
+                              and entity["box"][0] > date_label["box"][2] + row_height
+                              and abs(entity["box"][1] - centre["box"][1]) <= row_height]
+                if len(candidates) == 1:
+                    fields["candidate_number"] = candidates[0]["text"].strip()
+                    if boxes_out is not None:
+                        boxes_out["candidate_number"] = candidates[0]["box"]
+
+    if predictions and any(_normalize_label(item["word"]) == "ielts" for item in predictions):
+        fields["certificate_type"] = "IELTS"
+    elif any("IELTS" in _normalize_label(entity["text"]).upper().split() for entity in entities):
+        fields["certificate_type"] = "IELTS"
 
     for entity in entities:
         text = _normalize_label(entity["text"]).upper()
@@ -499,7 +571,6 @@ REVIEW_STATUSES = {"invalid", "inconsistent", "missing", "unrecognized"}
 # Fields that are checked against each other: when one is flagged, the culprit
 # may be another one in the group, so all of them get a second look.
 REREAD_GROUPS = [
-    {"listening_band", "reading_band", "writing_band", "speaking_band", "overall_band"},
     {"test_report_form_number", "candidate_number", "centre_number", "test_type",
      "family_name", "given_name", "test_date"},
 ]
@@ -543,6 +614,94 @@ def _review_count(report: dict[str, Any]) -> int:
     return sum(issue["status"] in REVIEW_STATUSES for issue in report["issues"].values())
 
 
+SCORE_FIELDS = ("listening_band", "reading_band", "writing_band", "speaking_band", "overall_band")
+
+
+def reread_score_box(image: Image.Image, box: list[int]) -> dict[str, Any]:
+    """Read a score cell with two OCR recognizers and several image treatments."""
+    from PIL import ImageEnhance, ImageFilter, ImageOps
+    from ielts_validation import format_band, parse_band
+
+    x0, y0, x1, y1 = box
+    height = max(y1 - y0, 1)
+    variants = []
+    for pad in (0.2, 0.5):
+        crop = image.crop((max(0, round(x0 - pad * height)), max(0, round(y0 - pad * height)),
+                           min(image.width, round(x1 + pad * height)),
+                           min(image.height, round(y1 + pad * height))))
+        if crop.width < 2 or crop.height < 2:
+            continue
+        big = crop.resize((crop.width * 4, crop.height * 4), Image.Resampling.LANCZOS)
+        gray = ImageOps.autocontrast(big.convert("L")).convert("RGB")
+        sharp = ImageEnhance.Contrast(big.filter(ImageFilter.UnsharpMask(radius=1.2, percent=140)))
+        variants.extend((big, gray, sharp.enhance(1.5)))
+
+    votes: dict[str, dict[str, list[float]]] = {}
+    for model_name in REREAD_MODELS:
+        votes[model_name] = {}
+        if not variants:
+            continue
+        for result in _text_recognizer(model_name).predict([np.asarray(v) for v in variants]):
+            raw = str(result["rec_text"]).strip()
+            band = parse_band(raw)
+            confidence = float(result["rec_score"])
+            if band is not None and confidence >= 0.65:
+                votes[model_name].setdefault(format_band(band), []).append(confidence)
+
+    stable = []
+    for band in sorted({band for model_votes in votes.values() for band in model_votes}):
+        if all(len(model_votes.get(band, [])) >= 2
+               and sum(model_votes.get(band, [])) >= 0.6 * sum(
+                   sum(scores) for scores in model_votes.values())
+               for model_votes in votes.values()):
+            stable.append(band)
+    return {"stable_candidates": stable,
+            "votes": {model: {band: {"count": len(scores), "mean_confidence": round(sum(scores) / len(scores), 3)}
+                               for band, scores in model_votes.items()}
+                      for model, model_votes in votes.items()}}
+
+
+def resolve_score_rereads(
+    pages: list[Image.Image], fields: dict[str, str | None],
+    field_boxes: dict[str, tuple[int, list[int]]],
+) -> tuple[dict[str, str | None], dict[str, Any]]:
+    """Change one score only when OCR evidence uniquely restores IELTS consistency."""
+    from ielts_validation import overall_from_sections, parse_band
+
+    parsed = {key: parse_band(fields.get(key)) for key in SCORE_FIELDS}
+    unknown = [key for key, value in parsed.items() if value is None]
+    if len(unknown) > 1 or (unknown and unknown[0] not in field_boxes):
+        return fields, {"accepted": False, "reason": "missing_or_invalid_cells_without_boxes"}
+    if all(value is not None for value in parsed.values()) and overall_from_sections(
+            [parsed[key] for key in SCORE_FIELDS[:-1]]) == parsed["overall_band"]:
+        return fields, {}
+
+    evidence = {}
+    proposals = []
+    for key in SCORE_FIELDS:
+        if key not in field_boxes:
+            continue
+        page_index, box = field_boxes[key]
+        reading = reread_score_box(pages[page_index], box)
+        evidence[key] = reading
+        for candidate in reading["stable_candidates"]:
+            if candidate == fields.get(key):
+                continue
+            trial = dict(fields, **{key: candidate})
+            trial_bands = {field: parse_band(trial.get(field)) for field in SCORE_FIELDS}
+            if all(value is not None for value in trial_bands.values()) and overall_from_sections(
+                    [trial_bands[field] for field in SCORE_FIELDS[:-1]]) == trial_bands["overall_band"]:
+                proposals.append((key, candidate))
+
+    detail: dict[str, Any] = {"cells": evidence, "consistent_proposals": proposals, "accepted": False}
+    if len(proposals) == 1:
+        key, candidate = proposals[0]
+        detail["original"] = fields.get(key)
+        fields = dict(fields, **{key: candidate})
+        detail["accepted"] = True
+    return fields, detail
+
+
 def validate_with_reread(
     pages: list[Image.Image], fields: dict[str, str | None], field_boxes: dict[str, tuple[int, list[int]]]
 ) -> tuple[dict[str, str | None], dict[str, Any], dict[str, Any]]:
@@ -551,6 +710,7 @@ def validate_with_reread(
     from ielts_validation import validate_ielts
 
     fields = dict(fields)
+    fields, score_detail = resolve_score_rereads(pages, fields, field_boxes)
     _, report = validate_ielts(fields)
     flagged = {key for key, issue in report["issues"].items() if issue["status"] in REREAD_STATUSES}
     # A value that is wrong on its own (invalid, unknown word) only needs its own
@@ -560,11 +720,13 @@ def validate_with_reread(
     for group in REREAD_GROUPS:
         if group & conflicts:
             to_check |= group
+    # Score cells have already been considered together with stricter evidence.
+    to_check -= set(SCORE_FIELDS)
     # Flagged fields first, so they get the first chance to fix the problem.
     order = sorted((key for key in to_check if key in field_boxes), key=lambda key: key not in flagged)
     order = order[:MAX_REREADS]
 
-    rereads: dict[str, Any] = {}
+    rereads: dict[str, Any] = {"score_consistency": score_detail} if score_detail else {}
     for key in order:
         if not any(issue["status"] in REREAD_STATUSES for issue in report["issues"].values()):
             break  # Everything that could be fixed by re-reading is fixed.
@@ -580,7 +742,15 @@ def validate_with_reread(
         detail = {"first_read": fields[key], "reread": winner, "agreement": round(agreement, 2),
                   "readings": len(reads), "accepted": False}
         rereads[key] = detail
-        if winner == fields[key] or agreement < REREAD_AGREEMENT:
+        corroborated_trf = False
+        if key == "test_report_form_number" and agreement >= 0.5:
+            match = re.fullmatch(r"(\d{2})([A-Z]{2})(\d{6})([A-Z]{2,4})(\d{3})([AG])", winner)
+            if match:
+                _, centre_letters, candidate, _, centre_digits, _ = match.groups()
+                corroborated_trf = (candidate == fields.get("candidate_number")
+                                    and centre_letters + centre_digits == fields.get("centre_number"))
+        detail["corroborated_by_fields"] = corroborated_trf
+        if winner == fields[key] or (agreement < REREAD_AGREEMENT and not corroborated_trf):
             continue
         trial = dict(fields, **{key: winner})
         _, trial_report = validate_ielts(trial)
@@ -591,8 +761,15 @@ def validate_with_reread(
             detail["accepted"] = True
 
     cleaned, report = validate_ielts(fields)
+    if score_detail.get("accepted"):
+        score_key, score_value = score_detail["consistent_proposals"][0]
+        report["issues"][score_key] = {
+            "status": "corrected",
+            "message": "Both OCR recognizers agreed on this score; the five bands now satisfy IELTS rounding.",
+            "original": score_detail["original"],
+        }
     for key, detail in rereads.items():
-        if detail["accepted"] and key not in report["issues"]:
+        if key != "score_consistency" and detail["accepted"] and key not in report["issues"]:
             report["issues"][key] = {
                 "status": "corrected",
                 "message": (f"First read as {detail['first_read']}; reading the box again "
@@ -609,7 +786,9 @@ def is_ielts_model(model: Any) -> bool:
     return bool(set(model.config.id2label.values()) & set(ielts_labels()[1:]))
 
 
-def extract_images(images: list[Image.Image], model_name: str | None = None) -> dict[str, Any]:
+def extract_images(
+    images: list[Image.Image], model_name: str | None = None, *, validate: bool = True
+) -> dict[str, Any]:
     """Run the full pipeline on one or more pages."""
     name = model_name or default_model()
     with _lock:
@@ -643,7 +822,7 @@ def extract_images(images: list[Image.Image], model_name: str | None = None) -> 
         else:
             # Demo model: match printed field names to the IELTS fields.
             page["pairs"] = link_question_answers(page["entities"])
-            page_fields = demo_fields(page["entities"], page["pairs"], boxes)
+            page_fields = demo_fields(page["entities"], page["pairs"], boxes, page["predictions"])
         for key, value in page_fields.items():
             if fields[key] is None and value is not None:
                 fields[key] = value
@@ -658,10 +837,11 @@ def extract_images(images: list[Image.Image], model_name: str | None = None) -> 
 
     result["raw_result"] = fields
     result["field_boxes"] = {key: {"page": page, "box": box} for key, (page, box) in field_boxes.items()}
-    with _lock:
-        result["result"], result["validation"], result["rereads"] = validate_with_reread(
-            prepared, fields, field_boxes
-        )
+    if validate:
+        with _lock:
+            result["result"], result["validation"], result["rereads"] = validate_with_reread(
+                prepared, fields, field_boxes
+            )
     return result
 
 

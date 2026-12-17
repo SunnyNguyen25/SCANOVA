@@ -75,3 +75,46 @@ Install (from `backend/ocr_service`, after `requirements.txt`):
 `layoutlm_data/` and `models/` are git-ignored: they contain personal data and
 large files. Settings in `.env`: `LAYOUTLM_MODEL` (model id or folder) and
 `LAYOUTLM_OCR_MODELS` (`mobile`, the default, or the slower `medium`).
+
+### Hybrid IELTS experiment
+
+Set `VITE_IELTS_EXTRACTOR=hybrid` and `LAYOUTLM_IELTS_SCORE_MODEL` to an existing
+IELTS-trained checkpoint folder. The upload page then calls `POST /extract/hybrid`.
+FUNSD supplies the non-score fields; the configured IELTS model supplies only
+listening, reading, writing, speaking and overall bands. The two paths use their
+own OCR: FUNSD uses the fast mobile model, while the score path uses PaddleOCR v6
+medium with real word boxes. The response includes `sources`, `raw_result`,
+`result`, `validation` and `rereads` for debugging. This runs two models and two
+OCR passes, so it will use more memory and take longer than either path alone.
+When the IELTS model leaves a score empty, a valid numeric FUNSD score fills
+that gap; it never overrides an IELTS score. The `sources` field records these
+values as `funsd_fallback`.
+When PaddleOCR sees the printed Family Name and First Name rows, the hybrid
+reads the values beside those labels by position and records `ocr_spatial` as
+their source. This prevents a second Family Name token from replacing the
+actual surname on compact forms.
+If the full-page OCR sees the Listening and Reading labels but no numeric score
+between them, the hybrid rereads only that score cell at 4x resolution. A
+recovered band is mapped back to its original image box before LayoutLMv3
+labels it; `score_ocr_supplemental` records whether this happened. Invalid OCR
+such as `76` is discarded rather than guessed as an IELTS band.
+When the five score fields conflict with the IELTS overall-band calculation,
+validation rereads the available score cells at 4x size with contrast and
+sharpening variants using both OCR recognizers. It accepts a changed score only
+when both recognizers support it and exactly one change restores consistency;
+otherwise `rereads.score_consistency` records the evidence for manual review.
+
+To check the hybrid on all 43 generated IELTS images, run from the SCANOVA root
+on the machine that has the DACN datasets:
+
+```bash
+backend/ocr_service/.venv/bin/python backend/ocr_service/evaluate_synthetic_hybrid.py \
+  --dataset-root /Users/nguyenthanhthao/Downloads/DACN/backend/ocr_service/evaluation
+```
+
+This runs every image afresh, saves each response and field-by-field comparison
+to `backend/ocr_service/evaluation/synthetic_hybrid_batch/results.jsonl`, and
+updates `summary.json` after each image. The summary compares FUNSD raw output,
+hybrid raw output, and hybrid output after validation. These synthetic images
+were included in training, so this measures fit to training examples, not
+accuracy on unseen certificates.

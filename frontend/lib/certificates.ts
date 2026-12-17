@@ -3,147 +3,129 @@ import { supabase } from "./supabase"
 export type CertificateStatus = "uploaded" | "processing" | "completed" | "needs_review" | "failed"
 
 export type Certificate = {
-  id: string
-  user_id: string | null
+  certificate_id: string
+  user_id: string
+  batch_id: string
   certificate_name: string
+  certificate_type: string | null
   source_file_path: string
   status: CertificateStatus
   result: Record<string, unknown>
+  created_by: string
+  updated_by: string
   created_at: string
   updated_at: string
 }
 
-const bucket = "certificate-files"
+export type CertificateWithBatch = Certificate & {
+  batch_name: string | null
+}
 
-const demoCertificates: Array<{
-  certificate_name: string
-  source_file_path: string
-  status: CertificateStatus
-  result: Record<string, unknown>
-}> = [
-  {
-    certificate_name: "Nguyen Minh Anh — IELTS Academic",
-    source_file_path: "demo/nguyen-minh-anh-ielts.json",
-    status: "completed",
-    result: {
-      fullName: "NGUYEN MINH ANH",
-      certificateType: "IELTS Academic",
-      certificateId: "23VN001847ANHN001A",
-      overallScore: "7.5",
-      testDate: "15/05/2025",
-      expiryDate: "15/05/2027",
-    },
-  },
-  {
-    certificate_name: "Tran Bao Chau — IELTS Academic",
-    source_file_path: "demo/tran-bao-chau-ielts.json",
-    status: "processing",
-    result: {
-      fullName: "TRAN BAO CHAU",
-      certificateType: "IELTS Academic",
-      certificateId: "23VN001847CHAU002B",
-      overallScore: "8.0",
-    },
-  },
-  {
-    certificate_name: "Le Hoang Nam — TOEFL iBT",
-    source_file_path: "demo/le-hoang-nam-toefl.json",
-    status: "processing",
-    result: {
-      fullName: "LE HOANG NAM",
-      certificateType: "TOEFL iBT",
-      certificateId: "TOEFL-2025-001",
-      overallScore: "104",
-    },
-  },
-  {
-    certificate_name: "Pham My Linh — TOEFL iBT",
-    source_file_path: "demo/pham-my-linh-toefl.json",
-    status: "completed",
-    result: {
-      fullName: "PHAM MY LINH",
-      certificateType: "TOEFL iBT",
-      certificateId: "TOEFL-2025-002",
-      overallScore: "112",
-    },
-  },
-  {
-    certificate_name: "Hoang Gia Bao — TOEIC",
-    source_file_path: "demo/hoang-gia-bao-toeic.json",
-    status: "completed",
-    result: {
-      fullName: "HOANG GIA BAO",
-      certificateType: "TOEIC",
-      certificateId: "TOEIC-2025-001",
-      overallScore: "875",
-    },
-  },
-  {
-    certificate_name: "Vu Thu Ha — IELTS Academic",
-    source_file_path: "demo/vu-thu-ha-ielts.json",
-    status: "processing",
-    result: {
-      fullName: "VU THU HA",
-      certificateType: "IELTS Academic",
-      certificateId: "23VN001847THA003C",
-      overallScore: "6.5",
-    },
-  },
-]
+export const certificateBucket = "certificate-files"
 
-function safeFileName(name: string) {
+export function safeFileName(name: string) {
   return name.replace(/[^a-zA-Z0-9._-]/g, "-")
 }
 
-export async function saveCertificate(
-  file: File,
-  result: Record<string, unknown>,
-  certificateName = file.name,
+/** Storage object path: {user_id}/{batch_id}/{certificate_id}-{file_name} */
+export function certificateStoragePath(
+  userId: string,
+  batchId: string,
+  certificateId: string,
+  fileName: string,
 ) {
-  const filePath = `public/${crypto.randomUUID()}-${safeFileName(file.name)}`
-  const { error: uploadError } = await supabase.storage
-    .from(bucket)
-    .upload(filePath, file, {
-      contentType: file.type || undefined,
-      upsert: false,
-    })
-  if (uploadError) throw uploadError
+  return `${userId}/${batchId}/${certificateId}-${safeFileName(fileName)}`
+}
 
+export async function createCertificateRecord(input: {
+  certificate_id: string
+  user_id: string
+  batch_id: string
+  certificate_name: string
+  source_file_path: string
+}): Promise<Certificate> {
   const { data, error } = await supabase
     .from("certificates")
     .insert({
-      certificate_name: certificateName.trim() || file.name,
-      source_file_path: filePath,
-      status: "completed",
-      result,
+      ...input,
+      status: "uploaded",
+      result: {},
+      created_by: input.user_id,
+      updated_by: input.user_id,
     })
     .select()
     .single()
-
-  if (error) {
-    await supabase.storage.from(bucket).remove([filePath])
-    throw error
-  }
-
+  if (error) throw error
   return data as Certificate
 }
 
-export async function seedDemoCertificates() {
-  const { count, error: countError } = await supabase
-    .from("certificates")
-    .select("id", { count: "exact", head: true })
-  if (countError) throw countError
-  if (count) return
-
-  const { error } = await supabase.from("certificates").insert(demoCertificates)
+export async function uploadCertificateFile(path: string, file: File) {
+  const { error } = await supabase.storage.from(certificateBucket).upload(path, file, {
+    contentType: file.type || undefined,
+    upsert: false,
+  })
   if (error) throw error
 }
 
-export async function listCertificates() {
+export async function updateCertificate(
+  certificateId: string,
+  patch: Partial<
+    Pick<Certificate, "certificate_name" | "certificate_type" | "status" | "result">
+  >,
+): Promise<Certificate> {
+  const { data, error } = await supabase
+    .from("certificates")
+    .update(patch)
+    .eq("certificate_id", certificateId)
+    .select()
+    .single()
+  if (error) throw error
+  return data as Certificate
+}
+
+export async function deleteCertificate(certificate: Certificate) {
+  if (certificate.source_file_path) {
+    const { error: storageError } = await supabase.storage
+      .from(certificateBucket)
+      .remove([certificate.source_file_path])
+    if (storageError) throw storageError
+  }
+  const { error } = await supabase
+    .from("certificates")
+    .delete()
+    .eq("certificate_id", certificate.certificate_id)
+  if (error) throw error
+}
+
+export async function getCertificatePreviewUrl(path: string) {
+  if (!path) return ""
+  const { data, error } = await supabase.storage
+    .from(certificateBucket)
+    .createSignedUrl(path, 60 * 60)
+  if (error) throw error
+  return data.signedUrl
+}
+
+export async function listCertificatesByBatch(batchId: string): Promise<Certificate[]> {
   const { data, error } = await supabase
     .from("certificates")
     .select("*")
+    .eq("batch_id", batchId)
+    .order("created_at", { ascending: true })
+  if (error) throw error
+  return (data ?? []) as Certificate[]
+}
+
+export async function listCertificates(): Promise<CertificateWithBatch[]> {
+  const { data, error } = await supabase
+    .from("certificates")
+    .select("*, batches(batch_name)")
     .order("created_at", { ascending: false })
   if (error) throw error
-  return data as Certificate[]
+  return ((data ?? []) as Array<Certificate & { batches: { batch_name: string } | null }>).map(
+    (row) => {
+      const { batches, ...certificate } = row
+      return { ...certificate, batch_name: batches?.batch_name ?? null }
+    },
+  )
 }

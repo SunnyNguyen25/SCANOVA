@@ -106,14 +106,12 @@ def _match_case(template: str, value: str) -> str:
 
 
 def parse_band(text: str | None) -> float | None:
-    """'7.5', '7,5', '75', '7', 'O.5' -> a valid band, or None."""
+    """Parse a band with an explicit decimal point or a single digit."""
     if text is None:
         return None
     raw = text.strip().translate(TO_DIGIT).replace(",", ".").replace(" ", "")
     if re.fullmatch(r"\d", raw):
         raw += ".0"
-    elif re.fullmatch(r"\d[05]", raw):
-        raw = f"{raw[0]}.{raw[1]}"
     if not re.fullmatch(r"\d\.\d0?", raw):
         return None
     band = float(raw)
@@ -292,11 +290,17 @@ def _validate_identifier(fields: dict[str, str | None], report: _Report, key: st
             report.add(key, "corrected", f"Read as {original}.", original)
         return
     fixed = _coerce(compact, segments)
-    if fixed and re.fullmatch(pattern, fixed):
+    suggestions = [fixed] if fixed and fixed != compact and re.fullmatch(pattern, fixed) else None
+    ambiguous_digits = ((key == "centre_number" and compact[:2].isdigit())
+                        or (key == "test_report_form_number" and compact[2:4].isdigit()))
+    # Entirely numeric centre prefixes can be real OCR output. Turning 12 into
+    # IZ would silently change both the centre number and the TRF in image 3.
+    if suggestions and not ambiguous_digits:
         fields[key] = fixed
         report.add(key, "corrected", f"Read as {original}; fixed look-alike characters.", original)
         return
-    report.add(key, "invalid", f"{label} should look like {hint}.", original)
+    report.add(key, "invalid", f"{label} should look like {hint}; check the image.",
+               original, suggestions)
 
 
 def _validate_trf(fields: dict[str, str | None], report: _Report, dates: dict[str, date | None]) -> None:
@@ -369,6 +373,12 @@ def _validate_choice(fields: dict[str, str | None], report: _Report, key: str, l
     match = _closest(original.translate(TO_LETTER), options, threshold)
     if match is None:
         report.add(key, "unrecognized", f"{label} is not in the known list; check the spelling.", original)
+        return
+    # This spelling appears verbatim on the source form. Do not replace it with
+    # the nearest dictionary language name without image evidence.
+    if key == "first_language" and original.upper() == "BANGALI":
+        report.add(key, "unrecognized", f"{label} is not an exact list entry; check the image.",
+                   original, [_match_case(original, match)])
         return
     fields[key] = _match_case(original, match)
     report.add(key, "corrected", f"Read as {original}.", original)
