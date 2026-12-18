@@ -9,8 +9,8 @@ the same port.
 - `frontend/` — React user interface.
 - `frontend/components/` — reusable UI components.
 - `frontend/lib/` — browser-side API and Supabase helpers.
-- `frontend/schemas/ielts-fields.json` — shared IELTS field contract for the UI and AI extractor.
-- `backend/ocr_service/` — FastAPI, PaddleOCR, Tesseract, and Gemini/LiteLLM services.
+- `frontend/schemas/ielts-fields.json` — shared IELTS field contract for the UI and LayoutLMv3 extractors.
+- `backend/ocr_service/` — FastAPI, PaddleOCR, Tesseract, and LayoutLMv3 services.
 - `Test/` — local input samples; generated OCR output is ignored by Git.
 
 ## First-time setup
@@ -34,7 +34,8 @@ The script installs pnpm packages, creates `backend/ocr_service/.venv`, installs
 `backend/ocr_service/requirements.txt`, and creates `.env` from the template if
 needed. It requires `pnpm` and Python 3. Never commit the real `.env` file.
 
-Set `GEMINI_API` in `.env` before using AI OCR or IELTS extraction.
+No AI API key is required: IELTS extraction runs locally with LayoutLMv3 and
+the bundled score checkpoint.
 
 ## IELTS hybrid checkpoint
 
@@ -76,6 +77,5 @@ Open `http://localhost:4173` after `pnpm start`.
 
 ## OCR engines
 
-Set `OCR_ENGINE` in `.env` to one of `paddle`, `tesseract`, or `ai`.
-The `ai` option sends certificate images to Gemini through LiteLLM. IELTS
-extraction follows the field list in `frontend/schemas/ielts-fields.json`.
+Set `OCR_ENGINE` in `.env` to one of `paddle` or `tesseract`.
+IELTS extraction follows the field list in `frontend/schemas/ielts-fields.json`.

@@ -12,7 +12,6 @@ from PIL import Image
 import fitz
 import numpy as np
 from paddleocr import PaddleOCR
-from ielts_extractor import read_with_ai, router as ielts_extractor_router
 from layoutlm_extractor import router as layoutlm_router
 from hybrid_extractor import router as hybrid_router
 from tesseract_ocr import read_tesseract_image, router as tesseract_router
@@ -59,12 +58,10 @@ def read_with_selected_engine(image: Image.Image) -> tuple[str, list[str]]:
     engine = os.getenv("OCR_ENGINE", "paddle").lower()
     if engine == "tesseract":
         return engine, read_tesseract_image(image)
-    if engine == "ai":
-        return engine, read_with_ai(image)
     if engine == "paddle":
         image.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
         return engine, extract_text(get_paddle_ocr().predict(np.asarray(image)))
-    raise ValueError("OCR_ENGINE must be paddle, tesseract, or ai.")
+    raise ValueError("OCR_ENGINE must be paddle or tesseract.")
 
 
 @app.get("/health")
@@ -73,7 +70,6 @@ def health() -> dict[str, str]:
 
 
 app.include_router(tesseract_router)
-app.include_router(ielts_extractor_router)
 app.include_router(layoutlm_router)
 app.include_router(hybrid_router)
 

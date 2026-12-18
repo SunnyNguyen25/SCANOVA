@@ -27,14 +27,14 @@ if (-not (Test-Path $VenvPython)) {
   }
 }
 
-Write-Host "[3/3] Installing OCR and AI dependencies..."
+Write-Host "[3/3] Installing OCR dependencies..."
 & $VenvPython -m pip install --upgrade pip
 & $VenvPython -m pip install -r (Join-Path $ProjectDir "backend\ocr_service\requirements.txt")
 
 $EnvFile = Join-Path $ProjectDir ".env"
 if (-not (Test-Path $EnvFile)) {
   Copy-Item (Join-Path $ProjectDir ".env.example") $EnvFile
-  Write-Host "Created .env. Add GEMINI_API before using AI OCR or AI extraction."
+  Write-Host "Created .env. Review OCR settings before starting."
 }
 
 Write-Host "Setup complete. Start the app with: pnpm start"

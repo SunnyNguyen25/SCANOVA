@@ -270,6 +270,10 @@ select { appearance: none; background-image: linear-gradient(45deg, transparent 
 .dropzone.compact { min-height: 140px; padding: 20px; }
 .dropzone.compact h2 { font-size: 16px; }
 .dropzone.compact p { margin-bottom: 2px; }
+.upload-options { margin-top: 12px; display: flex; align-items: center; justify-content: center; gap: 10px; flex-wrap: wrap; }
+.upload-options .button.secondary { justify-self: auto; }
+.upload-options > span { font-size: 10px; color: var(--muted); }
+.upload-note { margin: 10px 0 0; padding: 8px 11px; border-radius: 8px; background: #f3f0fb; color: #6f6785; font-size: 11px; }
 .file-queue { margin-top: 16px; display: flex; flex-direction: column; gap: 8px; max-height: 320px; overflow-y: auto; }
 .queue-item { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; background: rgba(255,255,255,.6); }
 .queue-icon { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; background: #ece7fb; color: #6747d8; flex: 0 0 auto; }

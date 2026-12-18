@@ -14,7 +14,6 @@ import fitz
 import numpy as np
 from PIL import Image
 
-from ielts_extractor import extract_ielts_text, read_with_ai
 from tesseract_ocr import read_tesseract_image
 
 load_dotenv(Path(__file__).resolve().parents[2] / ".env", override=False)
@@ -76,15 +75,14 @@ def read_with_paddle(image: Image.Image) -> list[str]:
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="OCR an English certificate and optionally extract IELTS fields.")
+    parser = argparse.ArgumentParser(description="OCR an English certificate.")
     parser.add_argument("input", type=Path, help="Path to a JPG, PNG, WEBP, or PDF certificate.")
     parser.add_argument(
         "--ocr-engine",
-        choices=("paddle", "tesseract", "ai"),
+        choices=("paddle", "tesseract"),
         default=os.getenv("OCR_ENGINE", "paddle").lower(),
         help="OCR engine. Defaults to OCR_ENGINE in .env, or paddle.",
     )
-    parser.add_argument("--extract-ielts", action="store_true", help="Use Gemini to extract structured IELTS fields.")
     parser.add_argument("--output", type=Path, help="Output JSON path. Defaults beside the input file.")
     return parser.parse_args()
 
@@ -101,7 +99,6 @@ def main() -> None:
     readers = {
         "paddle": read_with_paddle,
         "tesseract": read_tesseract_image,
-        "ai": read_with_ai,
     }
     reader = readers[args.ocr_engine]
     with ElapsedTimer("OCR processing") as ocr_timer:
@@ -112,12 +109,6 @@ def main() -> None:
         "result": {"raw_text": raw_text, "ocr_lines": lines, "engine": args.ocr_engine},
         "timing_seconds": {"ocr": round(ocr_timer.elapsed, 2)},
     }
-    if args.extract_ielts:
-        from ielts_validation import validate_ielts
-
-        with ElapsedTimer("Gemini IELTS extraction") as extraction_timer:
-            payload["ielts_extraction"], payload["ielts_validation"] = validate_ielts(extract_ielts_text(raw_text))
-        payload["timing_seconds"]["gemini_extraction"] = round(extraction_timer.elapsed, 2)
 
     output = args.output.expanduser().resolve() if args.output else source.with_suffix(f"{source.suffix}.ocr.json")
     output.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

@@ -6,6 +6,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react"
 import type { Session } from "@supabase/supabase-js"
@@ -131,6 +132,9 @@ function Icon({ name, size = 18 }: { name: string; size?: number }) {
         <rect x="5" y="3" width="14" height="18" rx="2" />
         <path d="M9 8h6M9 12h6M9 16h4" />
       </>
+    ),
+    folder: (
+      <path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6Z" />
     ),
     check: <path d="m5 12 4 4L19 6" />,
     clock: (
@@ -1203,6 +1207,8 @@ function BatchesPage() {
 
 const allowedFilePattern = /\.(pdf|png|jpe?g|webp)$/i
 const maxFileSize = 15 * 1024 * 1024
+const ignoredFileNames = new Set([".ds_store", "thumbs.db", "desktop.ini"])
+const ignoredDirectoryNames = new Set(["__macosx"])
 
 type UploadItemStatus =
   | "queued"
@@ -1216,8 +1222,73 @@ type UploadItemStatus =
 type UploadItem = {
   id: string
   file: File
+  relativePath: string
   status: UploadItemStatus
   message?: string
+}
+
+type IncomingUpload = {
+  file: File
+  relativePath: string
+}
+
+type WebkitDataTransferItem = DataTransferItem & {
+  webkitGetAsEntry?: () => FileSystemEntry | null
+}
+
+function isIgnoredName(name: string) {
+  return name.startsWith(".") || ignoredFileNames.has(name.toLowerCase())
+}
+
+function isSupportedUpload(file: File) {
+  return !isIgnoredName(file.name) && allowedFilePattern.test(file.name) && file.size <= maxFileSize
+}
+
+function relativePathOf(file: File) {
+  return (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name
+}
+
+function readEntry(entry: FileSystemEntry, parentPath = ""): Promise<IncomingUpload[]> {
+  if (isIgnoredName(entry.name)) return Promise.resolve([])
+  const relativePath = parentPath ? `${parentPath}/${entry.name}` : entry.name
+  if (entry.isFile) {
+    return new Promise((resolve) => {
+      ;(entry as FileSystemFileEntry).file(
+        (file) => resolve([{ file, relativePath }]),
+        () => resolve([]),
+      )
+    })
+  }
+  if (!entry.isDirectory || ignoredDirectoryNames.has(entry.name.toLowerCase())) {
+    return Promise.resolve([])
+  }
+  const reader = (entry as FileSystemDirectoryEntry).createReader()
+  const readBatch = () =>
+    new Promise<FileSystemEntry[]>((resolve) => {
+      reader.readEntries(
+        (entries) => resolve(entries),
+        () => resolve([]),
+      )
+    })
+  return (async () => {
+    const children: FileSystemEntry[] = []
+    for (;;) {
+      const batch = await readBatch()
+      if (!batch.length) break
+      children.push(...batch)
+    }
+    const nested = await Promise.all(children.map((child) => readEntry(child, relativePath)))
+    return nested.flat()
+  })()
+}
+
+function readDroppedEntries(dataTransfer: DataTransfer): Promise<IncomingUpload[]> | null {
+  const entries = Array.from(dataTransfer.items || [])
+    .filter((item) => item.kind === "file")
+    .map((item) => (item as WebkitDataTransferItem).webkitGetAsEntry?.() || null)
+    .filter((entry): entry is FileSystemEntry => entry !== null)
+  if (!entries.length) return null
+  return Promise.all(entries.map((entry) => readEntry(entry))).then((groups) => groups.flat())
 }
 
 const uploadStatusLabels: Record<UploadItemStatus, string> = {
@@ -1250,6 +1321,9 @@ function UploadPage({
   const [dragging, setDragging] = useState(false)
   const [running, setRunning] = useState(false)
   const [error, setError] = useState("")
+  const [notice, setNotice] = useState("")
+  const folderInputRef = useRef<HTMLInputElement | null>(null)
+  const runningRef = useRef(false)
   const [finished, setFinished] = useState<{
     batchId: string
     name: string
@@ -1270,28 +1344,50 @@ function UploadPage({
     setItems((previous) => previous.map((item) => (item.id === id ? { ...item, ...patch } : item)))
   }
 
-  const addFiles = (list: FileList | File[]) => {
-    if (running) return
-    const incoming = Array.from(list)
-    if (!incoming.length) return
+  const addIncoming = (incoming: IncomingUpload[]) => {
+    if (running || runningRef.current) return
+    if (!incoming.length) {
+      setNotice("No supported files found in the selected folder.")
+      return
+    }
     const accepted: UploadItem[] = []
-    const rejected: string[] = []
-    for (const file of incoming) {
-      if (!allowedFilePattern.test(file.name) || file.size > maxFileSize) {
-        rejected.push(file.name)
+    let skipped = 0
+    for (const { file, relativePath } of incoming) {
+      if (!isSupportedUpload(file)) {
+        skipped += 1
         continue
       }
-      accepted.push({ id: crypto.randomUUID(), file, status: "queued" })
+      accepted.push({ id: crypto.randomUUID(), file, relativePath, status: "queued" })
     }
     if (accepted.length) {
       setItems((previous) => [...previous, ...accepted])
       setFinished(null)
     }
-    setError(
-      rejected.length
-        ? `Skipped ${rejected.join(", ")} — only PDF, PNG, JPG or WEBP files up to 15 MB are supported.`
-        : "",
+    setNotice(
+      skipped
+        ? `Skipped ${skipped} unsupported file${skipped === 1 ? "" : "s"} — only PDF, PNG, JPG or WEBP files up to 15 MB are added.`
+        : accepted.length
+          ? ""
+          : "No supported files found in the selected folder.",
     )
+  }
+
+  const addFiles = (list: FileList | File[]) => {
+    addIncoming(Array.from(list, (file) => ({ file, relativePath: relativePathOf(file) })))
+  }
+
+  const addDropped = async (dataTransfer: DataTransfer) => {
+    if (running || runningRef.current) return
+    const fallback = dataTransfer.files?.length
+      ? Array.from(dataTransfer.files, (file) => ({ file, relativePath: relativePathOf(file) }))
+      : []
+    const entriesPromise = readDroppedEntries(dataTransfer)
+    if (!entriesPromise) {
+      addIncoming(fallback)
+      return
+    }
+    const incoming = await entriesPromise.catch(() => [])
+    addIncoming(incoming.length ? incoming : fallback)
   }
 
   const removeItem = (id: string) => {
@@ -1302,6 +1398,7 @@ function UploadPage({
     setItems([])
     setBatchName(defaultBatchName())
     setError("")
+    setNotice("")
     setFinished(null)
     setReview(null)
     setReviewError("")
@@ -1356,9 +1453,11 @@ function UploadPage({
   )
 
   const runBatch = async () => {
-    if (running || !items.length || !batchName.trim() || !userId) return
+    if (running || runningRef.current || !items.length || !batchName.trim() || !userId) return
+    runningRef.current = true
     setRunning(true)
     setError("")
+    setNotice("")
     setFinished(null)
     setItems((previous) =>
       previous.map((item) => ({ ...item, status: "queued", message: undefined })),
@@ -1369,6 +1468,7 @@ function UploadPage({
       batch = await createBatch(batchName, userId)
     } catch (reason) {
       setError(errorMessage(reason, "Unable to create the batch."))
+      runningRef.current = false
       setRunning(false)
       return
     }
@@ -1458,6 +1558,7 @@ function UploadPage({
       needsReview: needsReviewCount,
       failed: failedCount,
     })
+    runningRef.current = false
     setRunning(false)
   }
 
@@ -1589,7 +1690,7 @@ function UploadPage({
               onDrop={(event: DragEvent) => {
                 event.preventDefault()
                 setDragging(false)
-                if (event.dataTransfer.files?.length) addFiles(event.dataTransfer.files)
+                if (!running) void addDropped(event.dataTransfer)
               }}
             >
               <input
@@ -1605,13 +1706,49 @@ function UploadPage({
               <span className="upload-icon">
                 <Icon name="upload" size={items.length ? 24 : 34} />
               </span>
-              <h2>{items.length ? "Add more files" : "Upload English certificates"}</h2>
-              <p>Drag and drop one or many PDF or image files here, or click to browse.</p>
+              <h2>{items.length ? "Add more files or folders" : "Upload English certificates"}</h2>
+              <p>Drag and drop files or a folder here, or click to browse.</p>
               <small>
                 PDF, PNG, JPG or WEBP · Maximum 15 MB per file · Every upload becomes one
                 batch
               </small>
             </label>
+
+            <div className="upload-options">
+              <button
+                type="button"
+                className="button secondary small"
+                disabled={running}
+                onClick={() => folderInputRef.current?.click()}
+              >
+                <Icon name="folder" size={14} /> Choose folder
+              </button>
+              <span>Supported PDF or image files are added; other files in the folder are skipped automatically.</span>
+            </div>
+            <input
+              ref={(input) => {
+                folderInputRef.current = input
+                if (input) {
+                  input.setAttribute("webkitdirectory", "")
+                  input.setAttribute("directory", "")
+                }
+              }}
+              type="file"
+              multiple
+              hidden
+              disabled={running}
+              onChange={(event: ChangeEvent<HTMLInputElement>) => {
+                const files = event.target.files
+                if (files?.length) {
+                  addIncoming(
+                    Array.from(files, (file) => ({ file, relativePath: relativePathOf(file) })),
+                  )
+                } else {
+                  setNotice("No supported files found in the selected folder.")
+                }
+                event.target.value = ""
+              }}
+            />
 
             {items.length > 0 && (
               <div className="file-queue">
@@ -1621,7 +1758,7 @@ function UploadPage({
                       <Icon name="file" size={16} />
                     </span>
                     <div className="queue-info">
-                      <b>{item.file.name}</b>
+                      <b title={item.relativePath}>{item.relativePath}</b>
                       <small>{(item.file.size / 1024 / 1024).toFixed(2)} MB</small>
                     </div>
                     {item.status === "queued" && (
@@ -1630,7 +1767,7 @@ function UploadPage({
                         className="icon-button"
                         onClick={() => removeItem(item.id)}
                         disabled={running}
-                        aria-label={`Remove ${item.file.name}`}
+                        aria-label={`Remove ${item.relativePath}`}
                       >
                         <Icon name="close" size={15} />
                       </button>
@@ -1640,6 +1777,7 @@ function UploadPage({
               </div>
             )}
 
+            {notice && <p className="upload-note">{notice}</p>}
             {error && <p className="save-error">{error}</p>}
             {reviewError && <p className="save-error">{reviewError}</p>}
             {running && (
@@ -1647,7 +1785,7 @@ function UploadPage({
                 <span>
                   <Icon name="spark" />
                   {currentItem
-                    ? `${uploadStatusLabels[currentItem.status]} · ${currentItem.file.name}`
+                    ? `${uploadStatusLabels[currentItem.status]} · ${currentItem.relativePath}`
                     : "Finishing batch..."}
                 </span>
                 <i>

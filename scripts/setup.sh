@@ -23,13 +23,13 @@ if [[ ! -x "$VENV_DIR/bin/python" ]]; then
   "$PYTHON_BIN" -m venv "$VENV_DIR"
 fi
 
-echo "[3/3] Installing OCR and AI dependencies..."
+echo "[3/3] Installing OCR dependencies..."
 "$VENV_DIR/bin/python" -m pip install --upgrade pip
 "$VENV_DIR/bin/python" -m pip install -r "$PROJECT_DIR/backend/ocr_service/requirements.txt"
 
 if [[ ! -f "$PROJECT_DIR/.env" ]]; then
   cp "$PROJECT_DIR/.env.example" "$PROJECT_DIR/.env"
-  echo "Created .env. Add GEMINI_API before using AI OCR or AI extraction."
+  echo "Created .env. Review OCR settings before starting."
 fi
 
 echo "Setup complete. Start the app with: pnpm start"

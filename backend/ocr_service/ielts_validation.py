@@ -1,6 +1,6 @@
 """Validation layer for extracted IELTS Test Report Form fields.
 
-Works on the output of any extractor (LayoutLMv3 or Gemini): the same keys as
+Works on the output of the LayoutLMv3 extractors (layoutlm or hybrid): the same keys as
 frontend/schemas/ielts-fields.json. For every field it
 
 - fixes typical OCR character mix-ups when only one reading is valid

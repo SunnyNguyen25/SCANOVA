@@ -29,9 +29,10 @@ words *and their positions* on the page, so it can learn where each IELTS field
 sits. Pipeline: PaddleOCR words + boxes -> LayoutLMv3 labels each word -> fields.
 The model weights are licensed CC BY-NC-SA 4.0: non-commercial use only.
 
-The upload page uses LayoutLMv3 for IELTS when it is installed, and falls back to
-Gemini when it is not (the endpoint answers 503). Set `VITE_IELTS_EXTRACTOR=gemini`
-in `.env` and rebuild to always use Gemini. When validation flags a value,
+The upload page uses LayoutLMv3 for IELTS (`layoutlm` by default, or `hybrid`
+when `VITE_IELTS_EXTRACTOR=hybrid`). If LayoutLMv3 is not installed on the
+server, the endpoint answers 503 and the upload reports that extraction is
+unavailable. When validation flags a value,
 LayoutLMv3 crops it from the image and reads it again with two OCR models; the
 new value is kept only if the readings agree and it passes validation.
 
@@ -56,8 +57,9 @@ Install (from `backend/ocr_service`, after `requirements.txt`):
    .\.venv\Scripts\python.exe make_layoutlm_dataset.py C:\path\to\certificates
    ```
 
-   Gemini drafts the labels into `layoutlm_data/`. Check every picture in
-   `layoutlm_data/previews`, fix wrong labels in `layoutlm_data/annotations/*.json`
+   The script runs PaddleOCR and starts every word with the `O` label in
+   `layoutlm_data/annotations/*.json`. Check every picture in
+   `layoutlm_data/previews`, label the fields in each annotation JSON
    (labels are `O`, `B-FAMILY_NAME`, `I-FAMILY_NAME`, ...; field names come from
    `frontend/schemas/ielts-fields.json`), then set `"reviewed": true`.
    Re-running never overwrites existing annotations unless `--overwrite` is given.
@@ -70,7 +72,7 @@ Install (from `backend/ocr_service`, after `requirements.txt`):
 
    The best model is saved to `models/layoutlmv3-ielts`. From then on
    `try_layoutlm.py` and `POST /extract/layoutlm` use it automatically and return
-   the same field keys as `/extract/ielts`.
+   the same field keys as the other IELTS extractors.
 
 `layoutlm_data/` and `models/` are git-ignored: they contain personal data and
 large files. Settings in `.env`: `LAYOUTLM_MODEL` (model id or folder) and
@@ -78,8 +80,9 @@ large files. Settings in `.env`: `LAYOUTLM_MODEL` (model id or folder) and
 
 ### Hybrid IELTS experiment
 
-Set `VITE_IELTS_EXTRACTOR=hybrid` and `LAYOUTLM_IELTS_SCORE_MODEL` to an existing
-IELTS-trained checkpoint folder. The upload page then calls `POST /extract/hybrid`.
+Set `VITE_IELTS_EXTRACTOR=hybrid`. The upload page then calls
+`POST /extract/hybrid` using the bundled checkpoint at
+`backend/ocr_service/models/layoutlmv3-ielts-trf-preserved/`.
 FUNSD supplies the non-score fields; the configured IELTS model supplies only
 listening, reading, writing, speaking and overall bands. The two paths use their
 own OCR: FUNSD uses the fast mobile model, while the score path uses PaddleOCR v6

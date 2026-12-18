@@ -81,29 +81,34 @@ def score_words(image: Image.Image) -> tuple[list[str], list[list[int]], list[di
                     boxes.append([round(float(value)) for value in coords])
     recovered = []
     width, height = image.size
-    for listening_index, label in enumerate(words):
-        if not label.casefold().startswith("listen"):
+    score_labels = (("listen", "listening_band"), ("reading", "reading_band"),
+                    ("writing", "writing_band"), ("speaking", "speaking_band"),
+                    ("overall", "overall_band"))
+    for anchor_index, label in enumerate(list(words)):
+        field = next((key for prefix, key in score_labels if label.casefold().startswith(prefix)), None)
+        if field is None:
             continue
-        left = boxes[listening_index]
+        left = boxes[anchor_index]
         label_y = (left[1] + left[3]) / 2
-        reading_indices = [i for i, word in enumerate(words)
-                           if word.casefold() == "reading" and boxes[i][0] > left[2]
+        next_indices = [i for i, word in enumerate(words)
+                           if any(word.casefold().startswith(prefix) for prefix, _ in score_labels)
+                           and boxes[i][0] > left[2]
                            and abs((boxes[i][1] + boxes[i][3]) / 2 - label_y) < height * 0.025
                            and boxes[i][0] - left[2] < width * 0.30]
-        if not reading_indices:
+        if not next_indices:
             continue
-        reading = boxes[min(reading_indices, key=lambda i: boxes[i][0])]
+        right = boxes[min(next_indices, key=lambda i: boxes[i][0])]
         if any(valid_funsd_band(word) is not None and box[0] > left[2]
-               and box[2] < reading[0]
+               and box[2] < right[0]
                and abs((box[1] + box[3]) / 2 - label_y) < height * 0.03
                for word, box in zip(words, boxes)):
-            break
+            continue
         x0 = max(0, round(left[2] + width * 0.005))
-        x1 = min(width, round(reading[0] - width * 0.008), round(left[2] + width * 0.10))
+        x1 = min(width, round(right[0] - width * 0.008), round(left[2] + width * 0.10))
         y0 = max(0, round(label_y - height * 0.026))
         y1 = min(height, round(label_y + height * 0.026))
         if x1 <= x0 or y1 <= y0:
-            break
+            continue
         crop = image.crop((x0, y0, x1, y1))
         crop = crop.resize((crop.width * 4, crop.height * 4), Image.Resampling.LANCZOS)
         candidates = []
@@ -118,10 +123,9 @@ def score_words(image: Image.Image) -> tuple[list[str], list[list[int]], list[di
                         candidates.append((band, mapped))
         if len(candidates) == 1:
             band, mapped = candidates[0]
-            words.insert(listening_index + 1, band)
-            boxes.insert(listening_index + 1, mapped)
-            recovered.append({"field": "listening_band", "value": band, "box": mapped})
-        break
+            words.append(band)
+            boxes.append(mapped)
+            recovered.append({"field": field, "value": band, "box": mapped})
     return words, boxes, recovered
 
 

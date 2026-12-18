@@ -1,10 +1,10 @@
 // In production the FastAPI server serves both the web app and OCR endpoints.
 // A configured URL remains available for external deployments.
 const ocrApiUrl = import.meta.env.VITE_OCR_API_URL || ""
-// IELTS extractor: "layoutlm" (default), "hybrid" (FUNSD form fields plus IELTS
-// score model), or "gemini". When LayoutLMv3
-// is not installed on the server, uploads fall back to Gemini automatically.
-const ieltsExtractor = (import.meta.env.VITE_IELTS_EXTRACTOR || "layoutlm").toLowerCase()
+// IELTS extractor: "layoutlm" (default) or "hybrid" (FUNSD form fields plus
+// the bundled IELTS score model).
+const ieltsExtractorSetting = (import.meta.env.VITE_IELTS_EXTRACTOR || "layoutlm").toLowerCase()
+const ieltsExtractor = ieltsExtractorSetting === "hybrid" ? "hybrid" : "layoutlm"
 
 export type ValidationStatus =
   | "corrected"
@@ -40,14 +40,20 @@ async function post(path: string, init: RequestInit): Promise<Response> {
   }
 }
 
-// Returns null when LayoutLMv3 is not installed on the server (HTTP 503).
-async function extractWithLayoutlm(file: File, hybrid = false): Promise<Extraction | null> {
+async function extractWithLayoutlm(file: File, hybrid = false): Promise<Extraction> {
   const formData = new FormData()
   formData.append("file", file)
   const response = await post(hybrid ? "/extract/hybrid" : "/extract/layoutlm", { body: formData })
   const body = await response.json().catch(() => null)
-  if (response.status === 503) return null
-  if (!response.ok) throw new Error(body?.detail || "LayoutLMv3 could not read this certificate.")
+  if (!response.ok) {
+    if (response.status === 503) {
+      throw new Error(
+        body?.detail ||
+          "LayoutLMv3 extraction is not available on the server. Install requirements-layoutlm.txt and restart the server.",
+      )
+    }
+    throw new Error(body?.detail || "LayoutLMv3 could not read this certificate.")
+  }
   return { fields: body.result, validation: body.validation, engine: hybrid ? "FUNSD + IELTS" : "LayoutLMv3" }
 }
 
@@ -55,9 +61,8 @@ export async function extractCertificate(
   file: File,
   extractIelts = true,
 ): Promise<Extraction> {
-  if (extractIelts && (ieltsExtractor === "layoutlm" || ieltsExtractor === "hybrid")) {
-    const extraction = await extractWithLayoutlm(file, ieltsExtractor === "hybrid")
-    if (extraction) return extraction
+  if (extractIelts) {
+    return extractWithLayoutlm(file, ieltsExtractor === "hybrid")
   }
 
   const formData = new FormData()
@@ -65,19 +70,5 @@ export async function extractCertificate(
   const response = await post("/ocr", { body: formData })
   const body = await response.json().catch(() => null)
   if (!response.ok) throw new Error(body?.detail || "OCR service could not process this file.")
-  if (!extractIelts) return { fields: body.result }
-
-  const rawText = body?.result?.raw_text
-  if (typeof rawText !== "string" || !rawText.trim()) {
-    throw new Error("OCR returned no text to extract.")
-  }
-  const extractionResponse = await post("/extract/ielts", {
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ ocr_text: rawText }),
-  })
-  const extraction = await extractionResponse.json().catch(() => null)
-  if (!extractionResponse.ok) {
-    throw new Error(extraction?.detail || "AI could not extract IELTS fields.")
-  }
-  return { fields: extraction.result, validation: extraction.validation, engine: "Gemini" }
+  return { fields: body.result }
 }
