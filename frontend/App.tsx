@@ -41,6 +41,7 @@ import {
 import { extractCertificate } from "./lib/ocr"
 import { supabase } from "./lib/supabase"
 import { IeltsReviewGrid } from "./components/IeltsReviewGrid"
+import { ResizableSplit } from "./components/ResizableSplit"
 
 type Page = "home" | "batches" | "upload" | "admin"
 
@@ -181,6 +182,34 @@ function Icon({ name, size = 18 }: { name: string; size?: number }) {
     shield: (
       <path d="M12 3 4 6v6c0 5 3.5 7.5 8 9 4.5-1.5 8-4 8-9V6l-8-3Z" />
     ),
+    files: (
+      <>
+        <path d="M8 3h8l4 4v10a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z" />
+        <path d="M16 3v4h4" />
+      </>
+    ),
+    panelHide: (
+      <>
+        <rect x="3" y="4" width="18" height="16" rx="2" />
+        <path d="M9 4v16" />
+        <path d="m15 9-3 3 3 3" />
+      </>
+    ),
+    panelShow: (
+      <>
+        <rect x="3" y="4" width="18" height="16" rx="2" />
+        <path d="M9 4v16" />
+        <path d="m13 9 3 3-3 3" />
+      </>
+    ),
+    external: (
+      <>
+        <path d="M14 4h6v6" />
+        <path d="M20 4l-9 9" />
+        <path d="M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4" />
+      </>
+    ),
+    minus: <path d="M5 12h14" />,
   }
   return (
     <svg
@@ -647,20 +676,232 @@ function HomePage({ onNavigate }: { onNavigate: (page: Page) => void }) {
   )
 }
 
-function CertificatePreview({
-  compact = false,
-  imageUrl,
+const previewSplitStorageKey = "scanova.certificatePreviewSplit"
+const previewVisibleStorageKey = "scanova.certificatePreviewVisible"
+const defaultPreviewSplit = 0.4
+
+function readStoredPreviewSplit() {
+  try {
+    const stored = window.localStorage.getItem(previewSplitStorageKey)
+    const value = stored === null ? Number.NaN : Number(stored)
+    return Number.isFinite(value) && value > 0 && value < 1 ? value : defaultPreviewSplit
+  } catch {
+    return defaultPreviewSplit
+  }
+}
+
+function readStoredPreviewVisible() {
+  try {
+    return window.localStorage.getItem(previewVisibleStorageKey) !== "0"
+  } catch {
+    return true
+  }
+}
+
+function CertificateDocumentViewer({
+  certificate,
+  previewUrl,
+  previewLoading,
+  previewFailed,
+  documents,
+  onSelectCertificate,
 }: {
-  compact?: boolean
-  imageUrl?: string
+  certificate: Certificate
+  previewUrl: string
+  previewLoading: boolean
+  previewFailed: boolean
+  documents: Certificate[]
+  onSelectCertificate?: (certificateId: string) => void
 }) {
-  if (imageUrl)
-    return (
-      <div className={`certificate-preview uploaded ${compact ? "compact" : ""}`}>
-        <img src={imageUrl} alt="Uploaded certificate" />
+  const [fileListOpen, setFileListOpen] = useState(false)
+  const [search, setSearch] = useState("")
+  const [zoom, setZoom] = useState(100)
+  const [imageFailed, setImageFailed] = useState(false)
+  const path = certificate.source_file_path.toLowerCase()
+  const isPdf = path.endsWith(".pdf")
+  const isImage = /\.(png|jpe?g|webp|gif|bmp)$/.test(path)
+  const canSwitch = Boolean(onSelectCertificate) && documents.length > 1
+  const normalizedSearch = search.trim().toLowerCase()
+  const visibleDocuments = normalizedSearch
+    ? documents.filter((item) =>
+        `${item.certificate_name} ${item.certificate_type ?? ""}`
+          .toLowerCase()
+          .includes(normalizedSearch),
+      )
+    : documents
+
+  useEffect(() => {
+    setImageFailed(false)
+  }, [previewUrl])
+
+  useEffect(() => {
+    if (!fileListOpen) return
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setFileListOpen(false)
+    }
+    window.addEventListener("keydown", handleKeyDown)
+    return () => window.removeEventListener("keydown", handleKeyDown)
+  }, [fileListOpen])
+
+  return (
+    <div className="cert-preview-pane">
+      <div className="doc-toolbar">
+        <div className="doc-toolbar-title">
+          {canSwitch ? (
+            <button
+              type="button"
+              className="doc-title-button"
+              onClick={() => setFileListOpen((open) => !open)}
+              aria-expanded={fileListOpen}
+              title="Browse files in this batch"
+            >
+              <Icon name="files" size={15} />
+              <span>{certificate.certificate_name}</span>
+              <em>{documents.length}</em>
+            </button>
+          ) : (
+            <span className="doc-title" title={certificate.certificate_name}>
+              <Icon name="file" size={15} />
+              <span>{certificate.certificate_name}</span>
+            </span>
+          )}
+        </div>
+        <div className="doc-toolbar-actions">
+          {isImage && previewUrl && !imageFailed ? (
+            <>
+              <button
+                type="button"
+                className="icon-button"
+                onClick={() => setZoom((value) => Math.max(50, value - 10))}
+                disabled={zoom <= 50}
+                aria-label="Zoom out"
+                title="Zoom out"
+              >
+                <Icon name="minus" size={15} />
+              </button>
+              <span className="doc-zoom">{zoom}%</span>
+              <button
+                type="button"
+                className="icon-button"
+                onClick={() => setZoom((value) => Math.min(200, value + 10))}
+                disabled={zoom >= 200}
+                aria-label="Zoom in"
+                title="Zoom in"
+              >
+                <Icon name="plus" size={15} />
+              </button>
+            </>
+          ) : null}
+          {previewUrl ? (
+            <a
+              className="icon-button"
+              href={previewUrl}
+              target="_blank"
+              rel="noreferrer"
+              aria-label="Open original"
+              title="Open original in a new tab"
+            >
+              <Icon name="external" size={15} />
+            </a>
+          ) : null}
+        </div>
       </div>
-    )
-  return <div className={`certificate-preview no-preview ${compact ? "compact" : ""}`} />
+      <div className="doc-preview-body">
+        {previewUrl && isPdf ? (
+          <iframe
+            key={previewUrl}
+            className="doc-pdf-frame"
+            src={previewUrl}
+            title={`${certificate.certificate_name} preview`}
+          />
+        ) : previewUrl && isImage && !imageFailed ? (
+          <div className="doc-image-scroll">
+            <img
+              src={previewUrl}
+              alt={certificate.certificate_name}
+              style={{ width: `${zoom}%` }}
+              onError={() => setImageFailed(true)}
+            />
+          </div>
+        ) : (
+          <div className="doc-placeholder">
+            <Icon name="file" size={30} />
+            <p>
+              {previewLoading
+                ? "Loading preview..."
+                : previewFailed || imageFailed
+                  ? "The preview could not be loaded. Open the original file instead."
+                  : "Preview is not available for this file type."}
+            </p>
+            {previewUrl ? (
+              <a className="text-button" href={previewUrl} target="_blank" rel="noreferrer">
+                Open original
+              </a>
+            ) : null}
+          </div>
+        )}
+
+        {fileListOpen && canSwitch ? (
+          <div className="doc-list-overlay">
+            <div className="doc-list-panel">
+              <div className="doc-list-header">
+                <div>
+                  <span className="doc-list-eyebrow">Files in this batch</span>
+                  <small>Choose a file to view it and review its fields.</small>
+                </div>
+                <button
+                  type="button"
+                  className="icon-button"
+                  onClick={() => setFileListOpen(false)}
+                  aria-label="Close file list"
+                  title="Close file list"
+                >
+                  <Icon name="close" size={16} />
+                </button>
+              </div>
+              {documents.length > 4 ? (
+                <div className="doc-list-search">
+                  <SearchField value={search} onChange={setSearch} placeholder="Search files..." />
+                </div>
+              ) : null}
+              <div className="doc-list-scroll">
+                {visibleDocuments.map((item) => {
+                  const index = documents.findIndex(
+                    (entry) => entry.certificate_id === item.certificate_id,
+                  )
+                  const selected = item.certificate_id === certificate.certificate_id
+                  return (
+                    <button
+                      key={item.certificate_id}
+                      type="button"
+                      className={selected ? "doc-list-item selected" : "doc-list-item"}
+                      onClick={() => {
+                        setFileListOpen(false)
+                        setSearch("")
+                        if (!selected) onSelectCertificate?.(item.certificate_id)
+                      }}
+                    >
+                      <span className="doc-list-index">{index + 1}</span>
+                      <span className="doc-list-info">
+                        <b title={item.certificate_name}>{item.certificate_name}</b>
+                        <small>
+                          {item.certificate_type || "Type pending"} · {statusLabels[item.status]}
+                        </small>
+                      </span>
+                      {selected ? <span className="doc-list-current">Viewing</span> : null}
+                    </button>
+                  )
+                })}
+                {!visibleDocuments.length ? (
+                  <div className="doc-list-empty">No files match “{search.trim()}”.</div>
+                ) : null}
+              </div>
+            </div>
+          </div>
+        ) : null}
+      </div>
+    </div>
+  )
 }
 
 function CertificateDetail({
@@ -668,17 +909,43 @@ function CertificateDetail({
   batchName,
   onChanged,
   onDeleted,
+  documents = [],
+  onSelectCertificate,
 }: {
   certificate: Certificate
   batchName?: string | null
   onChanged: (certificate: Certificate) => void
   onDeleted: (certificateId: string) => void
+  documents?: Certificate[]
+  onSelectCertificate?: (certificateId: string) => void
 }) {
   const [result, setResult] = useState<Record<string, unknown>>(certificate.result ?? {})
   const [saving, setSaving] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [error, setError] = useState("")
   const [previewUrl, setPreviewUrl] = useState("")
+  const [previewLoading, setPreviewLoading] = useState(Boolean(certificate.source_file_path))
+  const [previewFailed, setPreviewFailed] = useState(false)
+  const [previewVisible, setPreviewVisibleState] = useState(readStoredPreviewVisible)
+  const [previewSplit, setPreviewSplitState] = useState(readStoredPreviewSplit)
+
+  const setPreviewVisible = (next: boolean) => {
+    setPreviewVisibleState(next)
+    try {
+      window.localStorage.setItem(previewVisibleStorageKey, next ? "1" : "0")
+    } catch {
+      // Ignore storage failures; the toggle still works for this visit.
+    }
+  }
+
+  const setPreviewSplit = (next: number) => {
+    setPreviewSplitState(next)
+    try {
+      window.localStorage.setItem(previewSplitStorageKey, String(next))
+    } catch {
+      // Ignore storage failures; the divider still works for this visit.
+    }
+  }
 
   useEffect(() => {
     setResult(certificate.result ?? {})
@@ -688,20 +955,30 @@ function CertificateDetail({
   useEffect(() => {
     let cancelled = false
     setPreviewUrl("")
-    if (!certificate.source_file_path) return
+    setPreviewFailed(false)
+    if (!certificate.source_file_path) {
+      setPreviewLoading(false)
+      return
+    }
+    setPreviewLoading(true)
     getCertificatePreviewUrl(certificate.source_file_path)
       .then((url) => {
         if (!cancelled) setPreviewUrl(url)
       })
       .catch(() => {
-        if (!cancelled) setPreviewUrl("")
+        if (!cancelled) {
+          setPreviewUrl("")
+          setPreviewFailed(true)
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setPreviewLoading(false)
       })
     return () => {
       cancelled = true
     }
   }, [certificate.source_file_path])
 
-  const isPdf = certificate.source_file_path.toLowerCase().endsWith(".pdf")
   const type = certificate.certificate_type ?? ""
   const isIelts = type.trim().toUpperCase() === "IELTS"
   const hasResult = Object.keys(result).length > 0
@@ -754,6 +1031,63 @@ function CertificateDetail({
     }
   }
 
+  const infoPane = (
+    <div className="cert-info-pane">
+      <div className="cert-meta-card">
+        <div>
+          <span>Certificate name</span>
+          <b>{certificate.certificate_name}</b>
+        </div>
+        <div>
+          <span>Certificate type</span>
+          <b>{certificate.certificate_type || "Not detected"}</b>
+        </div>
+        <div>
+          <span>Status</span>
+          <b>{statusLabels[certificate.status]}</b>
+        </div>
+        <div>
+          <span>Created</span>
+          <b>{formatDate(certificate.created_at)}</b>
+        </div>
+      </div>
+      <div className="extract-heading">
+        <h4>Extracted data</h4>
+      </div>
+      <div className="extract-grid">
+        {isIelts ? (
+          <IeltsReviewGrid
+            data={result}
+            onChange={(key, value) => setResult((previous) => ({ ...previous, [key]: value }))}
+          />
+        ) : hasResult ? (
+          Object.entries(result).map(([key, value]) => (
+            <label key={key}>
+              {readableKey(key)}
+              <input
+                value={typeof value === "string" ? value : JSON.stringify(value)}
+                onChange={(event) =>
+                  setResult((previous) => ({ ...previous, [key]: event.target.value }))
+                }
+              />
+            </label>
+          ))
+        ) : (
+          <p className="validation-summary">
+            No extracted data is available for this certificate. OCR may have failed; set the type
+            to IELTS to edit the standard fields.
+          </p>
+        )}
+      </div>
+      <div className="cert-info-footer">
+        {error && <p className="save-error">{error}</p>}
+        <button className="button primary" onClick={save} disabled={saving || deleting}>
+          {saving ? "Saving..." : "Save changes"}
+        </button>
+      </div>
+    </div>
+  )
+
   return (
     <div className="cert-detail">
       <div className="cert-detail-header">
@@ -787,72 +1121,39 @@ function CertificateDetail({
         </div>
       </div>
       <div className="cert-detail-body">
-        <h3>Certificate details</h3>
-        <div className="detail-card">
-          <div className="cert-detail-preview">
-            <CertificatePreview imageUrl={isPdf ? "" : previewUrl} />
-            {isPdf && previewUrl && (
-              <a className="text-button" href={previewUrl} target="_blank" rel="noreferrer">
-                Open original PDF
-              </a>
-            )}
-          </div>
-          <div className="detail-fields">
-            <div className="cert-meta-card">
-              <div>
-                <span>Certificate name</span>
-                <b>{certificate.certificate_name}</b>
-              </div>
-              <div>
-                <span>Certificate type</span>
-                <b>{certificate.certificate_type || "Not detected"}</b>
-              </div>
-              <div>
-                <span>Status</span>
-                <b>{statusLabels[certificate.status]}</b>
-              </div>
-              <div>
-                <span>Created</span>
-                <b>{formatDate(certificate.created_at)}</b>
-              </div>
-            </div>
-            <div className="extract-heading">
-              <h4>Extracted data</h4>
-            </div>
-            <div className="extract-grid">
-              {isIelts ? (
-                <IeltsReviewGrid
-                  data={result}
-                  onChange={(key, value) =>
-                    setResult((previous) => ({ ...previous, [key]: value }))
-                  }
+        <div className="cert-detail-bar">
+          <h3>Certificate details</h3>
+          <button
+            type="button"
+            className="button secondary small"
+            onClick={() => setPreviewVisible(!previewVisible)}
+            aria-expanded={previewVisible}
+          >
+            <Icon name={previewVisible ? "panelHide" : "panelShow"} size={14} />
+            {previewVisible ? "Hide preview" : "Show preview"}
+          </button>
+        </div>
+        <div className="cert-split-workspace">
+          {previewVisible ? (
+            <ResizableSplit
+              fraction={previewSplit}
+              onFractionChange={setPreviewSplit}
+              ariaLabel="Resize certificate preview"
+              left={
+                <CertificateDocumentViewer
+                  certificate={certificate}
+                  previewUrl={previewUrl}
+                  previewLoading={previewLoading}
+                  previewFailed={previewFailed}
+                  documents={documents}
+                  onSelectCertificate={onSelectCertificate}
                 />
-              ) : hasResult ? (
-                Object.entries(result).map(([key, value]) => (
-                  <label key={key}>
-                    {readableKey(key)}
-                    <input
-                      value={typeof value === "string" ? value : JSON.stringify(value)}
-                      onChange={(event) =>
-                        setResult((previous) => ({ ...previous, [key]: event.target.value }))
-                      }
-                    />
-                  </label>
-                ))
-              ) : (
-                <p className="validation-summary">
-                  No extracted data is available for this certificate. OCR may have failed; set
-                  the type to IELTS to edit the standard fields.
-                </p>
-              )}
-            </div>
-            <div className="detail-footer">
-              {error && <p className="save-error">{error}</p>}
-              <button className="button primary" onClick={save} disabled={saving || deleting}>
-                {saving ? "Saving..." : "Save changes"}
-              </button>
-            </div>
-          </div>
+              }
+              right={infoPane}
+            />
+          ) : (
+            <div className="cert-info-only">{infoPane}</div>
+          )}
         </div>
       </div>
     </div>
@@ -1170,6 +1471,8 @@ function BatchesPage() {
                       key={selectedCert.certificate_id}
                       certificate={selectedCert}
                       batchName={selectedBatch.batch_name}
+                      documents={batchCertificates}
+                      onSelectCertificate={(certificateId) => setSelectedCertId(certificateId)}
                       onChanged={handleCertChanged}
                       onDeleted={handleCertDeleted}
                     />
@@ -1335,7 +1638,7 @@ function UploadPage({
     batchId: string
     batchName: string
     certificates: Certificate[]
-    index: number
+    selectedId: string | null
   } | null>(null)
   const [reviewLoading, setReviewLoading] = useState(false)
   const [reviewError, setReviewError] = useState("")
@@ -1410,7 +1713,12 @@ function UploadPage({
     setReviewError("")
     try {
       const certificates = await listCertificatesByBatch(batchId)
-      setReview({ batchId, batchName, certificates, index: 0 })
+      setReview({
+        batchId,
+        batchName,
+        certificates,
+        selectedId: certificates[0]?.certificate_id ?? null,
+      })
     } catch (reason) {
       setReviewError(errorMessage(reason, "Unable to load the batch certificates."))
     } finally {
@@ -1434,13 +1742,25 @@ function UploadPage({
   const reviewCertificateDeleted = (certificateId: string) => {
     setReview((previous) => {
       if (!previous) return previous
+      const removedIndex = previous.certificates.findIndex(
+        (certificate) => certificate.certificate_id === certificateId,
+      )
       const certificates = previous.certificates.filter(
         (certificate) => certificate.certificate_id !== certificateId,
+      )
+      const selectedStillExists = certificates.some(
+        (certificate) => certificate.certificate_id === previous.selectedId,
+      )
+      const nextIndex = Math.min(
+        removedIndex < 0 ? 0 : removedIndex,
+        Math.max(certificates.length - 1, 0),
       )
       return {
         ...previous,
         certificates,
-        index: Math.min(previous.index, Math.max(certificates.length - 1, 0)),
+        selectedId: selectedStillExists
+          ? previous.selectedId
+          : certificates[nextIndex]?.certificate_id ?? null,
       }
     })
   }
@@ -1560,10 +1880,16 @@ function UploadPage({
     })
     runningRef.current = false
     setRunning(false)
+    // Go straight to the review screen once the batch has finished processing.
+    await openReview(batch.batch_id, batch.batch_name)
   }
 
   if (review) {
-    const currentReview = review.certificates[review.index]
+    const selectedIndex = review.certificates.findIndex(
+      (certificate) => certificate.certificate_id === review.selectedId,
+    )
+    const currentIndex = selectedIndex >= 0 ? selectedIndex : 0
+    const currentReview = review.certificates[currentIndex]
     return (
       <div className="page processing-page">
         <div className="content processing-content">
@@ -1574,7 +1900,7 @@ function UploadPage({
             </div>
             <span className="draft-badge">
               {review.certificates.length
-                ? `${review.index + 1} of ${review.certificates.length}`
+                ? `${currentIndex + 1} of ${review.certificates.length}`
                 : "0 certificates"}
             </span>
           </div>
@@ -1583,44 +1909,13 @@ function UploadPage({
               <div>
                 <b>{review.batchName}</b>
                 <small>
-                  Check the extracted data, edit if needed, then continue to the next certificate.
+                  Check the extracted data and edit if needed. Use the file list in the preview to
+                  switch files.
                 </small>
               </div>
               <div className="detail-actions">
                 <button className="button secondary small" onClick={() => setReview(null)}>
                   Back
-                </button>
-                <button
-                  className="button secondary small"
-                  disabled={review.index === 0}
-                  onClick={() =>
-                    setReview((previous) =>
-                      previous
-                        ? { ...previous, index: Math.max(previous.index - 1, 0) }
-                        : previous,
-                    )
-                  }
-                >
-                  Previous
-                </button>
-                <button
-                  className="button primary small"
-                  disabled={review.index >= review.certificates.length - 1}
-                  onClick={() =>
-                    setReview((previous) =>
-                      previous
-                        ? {
-                            ...previous,
-                            index: Math.min(
-                              previous.index + 1,
-                              previous.certificates.length - 1,
-                            ),
-                          }
-                        : previous,
-                    )
-                  }
-                >
-                  Next
                 </button>
               </div>
             </div>
@@ -1630,6 +1925,12 @@ function UploadPage({
                   key={currentReview.certificate_id}
                   certificate={currentReview}
                   batchName={review.batchName}
+                  documents={review.certificates}
+                  onSelectCertificate={(certificateId) =>
+                    setReview((previous) =>
+                      previous ? { ...previous, selectedId: certificateId } : previous,
+                    )
+                  }
                   onChanged={reviewCertificateChanged}
                   onDeleted={reviewCertificateDeleted}
                 />
@@ -1820,7 +2121,7 @@ function UploadPage({
               : reviewLoading
                 ? "Loading..."
                 : finished
-                  ? "Next"
+                  ? "Review files"
                   : "Upload & process batch"}
           </button>
         </div>
