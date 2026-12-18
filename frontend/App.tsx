@@ -906,14 +906,12 @@ function CertificateDocumentViewer({
 
 function CertificateDetail({
   certificate,
-  batchName,
   onChanged,
   onDeleted,
   documents = [],
   onSelectCertificate,
 }: {
   certificate: Certificate
-  batchName?: string | null
   onChanged: (certificate: Certificate) => void
   onDeleted: (certificateId: string) => void
   documents?: Certificate[]
@@ -1032,74 +1030,13 @@ function CertificateDetail({
   }
 
   const infoPane = (
-    <div className="cert-info-pane">
-      <div className="cert-meta-card">
-        <div>
-          <span>Certificate name</span>
-          <b>{certificate.certificate_name}</b>
-        </div>
-        <div>
-          <span>Certificate type</span>
-          <b>{certificate.certificate_type || "Not detected"}</b>
-        </div>
-        <div>
-          <span>Status</span>
-          <b>{statusLabels[certificate.status]}</b>
-        </div>
-        <div>
-          <span>Created</span>
-          <b>{formatDate(certificate.created_at)}</b>
-        </div>
-      </div>
-      <div className="extract-heading">
-        <h4>Extracted data</h4>
-      </div>
-      <div className="extract-grid">
-        {isIelts ? (
-          <IeltsReviewGrid
-            data={result}
-            onChange={(key, value) => setResult((previous) => ({ ...previous, [key]: value }))}
-          />
-        ) : hasResult ? (
-          Object.entries(result).map(([key, value]) => (
-            <label key={key}>
-              {readableKey(key)}
-              <input
-                value={typeof value === "string" ? value : JSON.stringify(value)}
-                onChange={(event) =>
-                  setResult((previous) => ({ ...previous, [key]: event.target.value }))
-                }
-              />
-            </label>
-          ))
-        ) : (
-          <p className="validation-summary">
-            No extracted data is available for this certificate. OCR may have failed; set the type
-            to IELTS to edit the standard fields.
-          </p>
-        )}
-      </div>
-      <div className="cert-info-footer">
-        {error && <p className="save-error">{error}</p>}
-        <button className="button primary" onClick={save} disabled={saving || deleting}>
-          {saving ? "Saving..." : "Save changes"}
-        </button>
-      </div>
-    </div>
-  )
-
-  return (
-    <div className="cert-detail">
-      <div className="cert-detail-header">
-        <div>
-          <h2>{certificate.certificate_name}</h2>
-          <p>
-            {batchName ? `Batch: ${batchName} · ` : ""}
-            Updated {formatDate(certificate.updated_at)}
-          </p>
-        </div>
-        <div className="detail-actions">
+    <section className="cert-info-pane">
+      <div className="cert-info-header">
+        <div className="cert-info-heading">
+          <h3>Certificate details</h3>
           <StatusPill status={certificate.status} />
+        </div>
+        <div className="cert-info-actions">
           {certificate.status === "needs_review" && (
             <button
               className="button secondary small"
@@ -1116,45 +1053,100 @@ function CertificateDetail({
             aria-label="Delete certificate"
             title="Delete certificate"
           >
-            <Icon name="trash" size={17} />
+            <Icon name="trash" size={16} />
+          </button>
+          <button
+            type="button"
+            className="icon-button cert-preview-toggle"
+            onClick={() => setPreviewVisible(!previewVisible)}
+            aria-expanded={previewVisible}
+            aria-label={previewVisible ? "Hide preview" : "Show preview"}
+            title={previewVisible ? "Hide preview" : "Show preview"}
+          >
+            <Icon name={previewVisible ? "panelHide" : "panelShow"} size={16} />
           </button>
         </div>
       </div>
-      <div className="cert-detail-body">
-        <div className="cert-detail-bar">
-          <h3>Certificate details</h3>
-          <button
-            type="button"
-            className="button secondary small"
-            onClick={() => setPreviewVisible(!previewVisible)}
-            aria-expanded={previewVisible}
-          >
-            <Icon name={previewVisible ? "panelHide" : "panelShow"} size={14} />
-            {previewVisible ? "Hide preview" : "Show preview"}
-          </button>
+      <div className="cert-info-body">
+        <dl className="cert-meta">
+          <div>
+            <dt>Certificate name</dt>
+            <dd>{certificate.certificate_name}</dd>
+          </div>
+          <div>
+            <dt>Certificate type</dt>
+            <dd>{certificate.certificate_type || "Not detected"}</dd>
+          </div>
+          <div>
+            <dt>Status</dt>
+            <dd>{statusLabels[certificate.status]}</dd>
+          </div>
+          <div>
+            <dt>Created</dt>
+            <dd>{formatDate(certificate.created_at)}</dd>
+          </div>
+        </dl>
+        <div className="extract-heading">
+          <h4>Extracted data</h4>
         </div>
-        <div className="cert-split-workspace">
-          {previewVisible ? (
-            <ResizableSplit
-              fraction={previewSplit}
-              onFractionChange={setPreviewSplit}
-              ariaLabel="Resize certificate preview"
-              left={
-                <CertificateDocumentViewer
-                  certificate={certificate}
-                  previewUrl={previewUrl}
-                  previewLoading={previewLoading}
-                  previewFailed={previewFailed}
-                  documents={documents}
-                  onSelectCertificate={onSelectCertificate}
-                />
-              }
-              right={infoPane}
+        <div className="extract-grid">
+          {isIelts ? (
+            <IeltsReviewGrid
+              data={result}
+              onChange={(key, value) => setResult((previous) => ({ ...previous, [key]: value }))}
             />
+          ) : hasResult ? (
+            Object.entries(result).map(([key, value]) => (
+              <label key={key}>
+                {readableKey(key)}
+                <input
+                  value={typeof value === "string" ? value : JSON.stringify(value)}
+                  onChange={(event) =>
+                    setResult((previous) => ({ ...previous, [key]: event.target.value }))
+                  }
+                />
+              </label>
+            ))
           ) : (
-            <div className="cert-info-only">{infoPane}</div>
+            <p className="validation-summary">
+              No extracted data is available for this certificate. OCR may have failed; set the type
+              to IELTS to edit the standard fields.
+            </p>
           )}
         </div>
+      </div>
+      <div className="cert-info-footer">
+        {error && <p className="save-error">{error}</p>}
+        <button className="button primary small" onClick={save} disabled={saving || deleting}>
+          {saving ? "Saving..." : "Save changes"}
+        </button>
+      </div>
+    </section>
+  )
+
+  return (
+    <div className="cert-detail">
+      <div className="cert-split-workspace">
+        {previewVisible ? (
+          <ResizableSplit
+            fraction={previewSplit}
+            onFractionChange={setPreviewSplit}
+            ariaLabel="Resize certificate preview"
+            left={
+              <CertificateDocumentViewer
+                certificate={certificate}
+                previewUrl={previewUrl}
+                previewLoading={previewLoading}
+                previewFailed={previewFailed}
+                documents={documents}
+                onSelectCertificate={onSelectCertificate}
+              />
+            }
+            right={infoPane}
+          />
+        ) : (
+          <div className="cert-info-only">{infoPane}</div>
+        )}
       </div>
     </div>
   )
@@ -1466,17 +1458,14 @@ function BatchesPage() {
                   </span>
                 </div>
                 {selectedCert ? (
-                  <div className="batch-cert-detail">
-                    <CertificateDetail
-                      key={selectedCert.certificate_id}
-                      certificate={selectedCert}
-                      batchName={selectedBatch.batch_name}
-                      documents={batchCertificates}
-                      onSelectCertificate={(certificateId) => setSelectedCertId(certificateId)}
-                      onChanged={handleCertChanged}
-                      onDeleted={handleCertDeleted}
-                    />
-                  </div>
+                  <CertificateDetail
+                    key={selectedCert.certificate_id}
+                    certificate={selectedCert}
+                    documents={batchCertificates}
+                    onSelectCertificate={(certificateId) => setSelectedCertId(certificateId)}
+                    onChanged={handleCertChanged}
+                    onDeleted={handleCertDeleted}
+                  />
                 ) : (
                   <div className="batch-hint">
                     <Icon name="file" size={22} />
@@ -1891,66 +1880,53 @@ function UploadPage({
     const currentIndex = selectedIndex >= 0 ? selectedIndex : 0
     const currentReview = review.certificates[currentIndex]
     return (
-      <div className="page processing-page">
-        <div className="content processing-content">
-          <div className="processing-heading">
-            <div>
+      <div className="page processing-page review-page">
+        <div className="content processing-content review-content">
+          <div className="review-topbar">
+            <div className="review-topbar-title">
               <span>Review</span>
-              <h1>Batch Upload</h1>
+              <h1 title={review.batchName}>{review.batchName}</h1>
             </div>
-            <span className="draft-badge">
-              {review.certificates.length
-                ? `${currentIndex + 1} of ${review.certificates.length}`
-                : "0 certificates"}
-            </span>
-          </div>
-          <section className="workflow-card review-card">
-            <div className="review-toolbar">
-              <div>
-                <b>{review.batchName}</b>
-                <small>
-                  Check the extracted data and edit if needed. Use the file list in the preview to
-                  switch files.
-                </small>
-              </div>
-              <div className="detail-actions">
-                <button className="button secondary small" onClick={() => setReview(null)}>
-                  Back
-                </button>
-              </div>
-            </div>
-            {currentReview ? (
-              <div className="batch-cert-detail review-cert">
-                <CertificateDetail
-                  key={currentReview.certificate_id}
-                  certificate={currentReview}
-                  batchName={review.batchName}
-                  documents={review.certificates}
-                  onSelectCertificate={(certificateId) =>
-                    setReview((previous) =>
-                      previous ? { ...previous, selectedId: certificateId } : previous,
-                    )
-                  }
-                  onChanged={reviewCertificateChanged}
-                  onDeleted={reviewCertificateDeleted}
-                />
-              </div>
-            ) : (
-              <div className="batch-hint">
-                <Icon name="file" size={22} />
-                <p>No certificates left in this batch to review.</p>
-              </div>
-            )}
-            <div className="review-footer">
-              <span>
-                {review.certificates.length} certificate
-                {review.certificates.length === 1 ? "" : "s"} in this batch
+            <div className="review-topbar-side">
+              <span className="draft-badge">
+                {review.certificates.length
+                  ? `${currentIndex + 1} of ${review.certificates.length}`
+                  : "0 certificates"}
               </span>
-              <button className="button primary small" onClick={reset}>
-                Done
+              <button className="button secondary small" onClick={() => setReview(null)}>
+                Back
               </button>
             </div>
-          </section>
+          </div>
+          {currentReview ? (
+            <CertificateDetail
+              key={currentReview.certificate_id}
+              certificate={currentReview}
+              documents={review.certificates}
+              onSelectCertificate={(certificateId) =>
+                setReview((previous) =>
+                  previous ? { ...previous, selectedId: certificateId } : previous,
+                )
+              }
+              onChanged={reviewCertificateChanged}
+              onDeleted={reviewCertificateDeleted}
+            />
+          ) : (
+            <div className="batch-hint">
+              <Icon name="file" size={22} />
+              <p>No certificates left in this batch to review.</p>
+            </div>
+          )}
+          <div className="review-footer">
+            <span>
+              {review.certificates.length} certificate
+              {review.certificates.length === 1 ? "" : "s"} in this batch · Check the extracted data
+              and edit if needed
+            </span>
+            <button className="button primary small" onClick={reset}>
+              Done
+            </button>
+          </div>
         </div>
       </div>
     )
