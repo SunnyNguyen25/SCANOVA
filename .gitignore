@@ -9,6 +9,7 @@ node_modules/
 # Build output and Supabase CLI cache
 dist/
 supabase/.temp/
+backend/supabase/.temp/
 
 # LayoutLMv3: training data holds personal certificate data; models are large.
 # The bundled IELTS score checkpoint is distributed with Git LFS.
