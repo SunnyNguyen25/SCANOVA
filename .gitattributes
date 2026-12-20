@@ -1,0 +1,1 @@
+backend/ocr_service/models/layoutlmv3-ielts-trf-preserved/** filter=lfs diff=lfs merge=lfs -text

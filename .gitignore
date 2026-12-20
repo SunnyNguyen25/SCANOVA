@@ -1,0 +1,32 @@
+# Secrets
+.env
+.env.local
+
+# Dependencies and virtual environments
+node_modules/
+.venv/
+
+# Build output and Supabase CLI cache
+dist/
+supabase/.temp/
+
+# LayoutLMv3: training data holds personal certificate data; models are large.
+# The bundled IELTS score checkpoint is distributed with Git LFS.
+backend/ocr_service/layoutlm_data/
+backend/ocr_service/models/*
+!backend/ocr_service/models/layoutlmv3-ielts-trf-preserved/
+!backend/ocr_service/models/layoutlmv3-ielts-trf-preserved/**
+*.layoutlm.json
+*.layoutlm.png
+
+# Python / OS junk
+__pycache__/
+*.pyc
+.DS_Store
+
+# Internal docs / agent notes (not part of the repo)
+docs/
+CLAUDE.md
+AGENTS.md
+backend/ocr_service/IELTS_AI_HANDOFF.md
+backend/ocr_service/V2_TEST_PROTOCOL.md
